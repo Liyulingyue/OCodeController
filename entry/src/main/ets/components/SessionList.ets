@@ -38,6 +38,8 @@ export struct SessionList {
   private core: OpenCodeCore = OpenCodeCore.getInstance();
 
   aboutToAppear() {
+    console.info('[SessionList] aboutToAppear');
+    this.core.startSessionStatusMonitor();
     this.backends = this.core.getBackends();
     if (this.backends.length > 0) {
       this.selectedBackendId = this.backends[0].id;
@@ -46,6 +48,8 @@ export struct SessionList {
   }
 
   aboutToDisappear() {
+    console.info('[SessionList] aboutToDisappear');
+    this.core.stopSessionStatusMonitor();
   }
 
   onRefreshNow() {
@@ -93,6 +97,9 @@ export struct SessionList {
           }
         };
       }).sort((a, b) => (b.updatedAtTimestamp ?? 0) - (a.updatedAtTimestamp ?? 0));
+      console.info('[SessionList] refreshSessions applied',
+        'count:', this.sessions.length,
+        'workingCount:', this.sessions.filter((s: SessionDisplayItem): boolean => s.isWorking).length);
     } catch (e) {
       console.error('[SessionList] Failed to load sessions:', e);
       this.sessions = [];
@@ -337,7 +344,7 @@ export struct SessionList {
                   }
                 });
               })
-            }, (item: SessionDisplayItem) => item.id)
+            }, (item: SessionDisplayItem) => `${item.id}:${item.isWorking ? '1' : '0'}:${item.unreadCount}:${item.hasDraft ? '1' : '0'}`)
           }
           .divider({ strokeWidth: 0.5, color: this.themeBorderPrimary, startMargin: 76 })
           .backgroundColor(this.themeBgCard)

@@ -20,6 +20,7 @@ export interface MessagePage {
     next?: string;
   };
   rawMessages?: OpenCodeMessage[];
+  loadFailed?: boolean;
 }
 
 interface ToolState {
@@ -213,7 +214,8 @@ export class ChatViewModel {
     cursor?: string,
     limit: number = 20,
     order: string = 'desc',
-    username?: string
+    username?: string,
+    timeoutMs: number = 10000
   ): Promise<MessagePage> {
     if (!backendUrl) {
       return { items: [], cursor: {} };
@@ -230,7 +232,7 @@ export class ChatViewModel {
     const params: string[] = [];
     if (limit) params.push(`limit=${limit}`);
     if (order) params.push(`order=${order}`);
-    if (cursor) params.push(`cursor=${encodeURIComponent(cursor)}`);
+    if (cursor) params.push(`before=${encodeURIComponent(cursor)}`);
     if (params.length > 0) {
       url += '?' + params.join('&');
     }
@@ -242,8 +244,8 @@ export class ChatViewModel {
           {
             method: http.RequestMethod.GET,
             header: this.getHeaders(backendUrl, authToken, directory, username),
-            connectTimeout: 10000,
-            readTimeout: 10000,
+            connectTimeout: timeoutMs,
+            readTimeout: timeoutMs,
           },
           (err, data) => {
             if (err) reject(err);
@@ -266,6 +268,8 @@ export class ChatViewModel {
           messages = resp.items || [];
           cursor = resp.cursor || {};
         }
+        const headers = result.header as Record<string, string>;
+        cursor.previous = cursor.previous || headers['x-next-cursor'] || headers['X-Next-Cursor'];
         await this.core.cacheMessages(realSessionId, messages);
         return {
           items: this.toDisplayMessages(messages),
@@ -278,7 +282,8 @@ export class ChatViewModel {
         return {
           items: this.toDisplayMessages(cached),
           cursor: {},
-          rawMessages: cached
+          rawMessages: cached,
+          loadFailed: true
         };
       }
     } catch (e) {
@@ -288,7 +293,8 @@ export class ChatViewModel {
       return {
         items: this.toDisplayMessages(cached),
         cursor: {},
-        rawMessages: cached
+        rawMessages: cached,
+        loadFailed: true
       };
     } finally {
       this.cancelRequest();

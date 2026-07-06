@@ -350,7 +350,7 @@ export class OpenCodeApiClient {
     this.currentRequest = http.createHttp();
     let url = this.buildUrlWithDir(`/session/${encodeURIComponent(sessionID)}/message`);
     if (limit) {
-      url += `?limit=${limit}`;
+      url += `&limit=${limit}`;
     }
     try {
       const result = await new Promise<http.HttpResponse>((resolve, reject) => {
