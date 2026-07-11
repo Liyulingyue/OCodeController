@@ -4,7 +4,7 @@ import { Want } from '@kit.AbilityKit';
 import http from '@ohos.net.http';
 import util from '@ohos.util';
 import { window } from '@kit.ArkUI';
-import { OpenCodeApiClient, OpenCodeSession, OpenCodeMessage } from './OpenCodeApiClient';
+import { OpenCodeApiClient, OpenCodeSession, OpenCodeMessage, OpenCodeMessagePart } from './OpenCodeApiClient';
 
 export { OpenCodeSession, OpenCodeMessage, OpenCodeProviderModel } from './OpenCodeApiClient';
 export type { TextPartInput, OpenCodeMessagePart } from './OpenCodeApiClient';
@@ -287,17 +287,22 @@ export class OpenCodeCore {
   ];
 
   // SSE 流式开关：true 启用 SSE 流式，false 禁用 SSE 回退到 HTTP 轮询
-  public static SSE_ENABLED: boolean = false;
+  public static SSE_ENABLED: boolean = true;
+  public static readonly SESSION_STATUS_POLL_INTERVAL_MS: number = 15000;
 
   private pendingRequest: http.HttpRequest | null = null;
   private pendingMessage: PendingMessage | null = null;
   private messageCallback: MessageCallback | null = null;
   private sseRequest: http.HttpRequest | null = null;
+  private sseProjectId: string = '';
   private sseBuffer: string = '';
   private sseEventCallback: SseEventCallback | null = null;
   private streamMessageCallback: StreamMessageCallback | null = null;
   private sessionsChangedCallback: SessionsChangedCallback | null = null;
   private leftCurrentProject: boolean = false;
+  private sessionStatusPollTimer: number = 0;
+  private latestMessageIds: Record<string, string> = {};
+  private unreadCompletionKeys: Record<string, string> = {};
 
   private constructor() {}
 
@@ -353,8 +358,12 @@ export class OpenCodeCore {
 
   // 触发会话变更事件
   private notifySessionsChanged(): void {
+    const timestamp = Date.now();
+    console.info('[OpenCodeCore] notifySessionsChanged',
+      'timestamp:', timestamp,
+      'hasCallback:', this.sessionsChangedCallback !== null);
     if (this.sessionsChangedCallback) {
-      this.sessionsChangedCallback(Date.now());
+      this.sessionsChangedCallback(timestamp);
     }
   }
 
@@ -503,11 +512,11 @@ export class OpenCodeCore {
   }
 
   public getMessageLoadMode(): string {
-    if (!this.preferences) return 'all';
+    if (!this.preferences) return 'latest';
     try {
-      return this.preferences.getSync(OpenCodeCore.KEY_MESSAGE_LOAD_MODE, 'all') as string;
+      return this.preferences.getSync(OpenCodeCore.KEY_MESSAGE_LOAD_MODE, 'latest') as string;
     } catch {
-      return 'all';
+      return 'latest';
     }
   }
 
@@ -1029,6 +1038,11 @@ export class OpenCodeCore {
     this.pendingMessage = { projectId, sessionId, loadingId, text, model, isLoading: true };
     this.messageCallback = callback;
     // 发送请求时：标记为工作中（SSE 调试完成后可改为设置 hasPendingWork）
+    console.info('[OpenCodeCore] sendMessagePersistent mark working',
+      'projectId:', projectId,
+      'sessionId:', sessionId,
+      'remoteSessionId:', project.remoteSessionId,
+      'currentProjectId:', this.currentProjectId);
     this.setProjectWorking(projectId, true);
 
     const url = `${project.url.replace(/\/+$/, '')}/session/${encodeURIComponent(sessionId)}/message`;
@@ -1162,9 +1176,123 @@ export class OpenCodeCore {
     this.streamMessageCallback = callback;
   }
 
+  public startSessionStatusMonitor(): void {
+    const project = this.projects.find((p): boolean => !!p.remoteSessionId);
+    if (project && OpenCodeCore.SSE_ENABLED) {
+      this.startSse(project.id);
+    }
+    if (this.sessionStatusPollTimer !== 0) {
+      return;
+    }
+    this.pollSessionStatuses();
+    this.sessionStatusPollTimer = setInterval(() => {
+      this.pollSessionStatuses();
+    }, OpenCodeCore.SESSION_STATUS_POLL_INTERVAL_MS);
+  }
+
+  public stopSessionStatusMonitor(): void {
+    if (this.sessionStatusPollTimer !== 0) {
+      clearInterval(this.sessionStatusPollTimer);
+      this.sessionStatusPollTimer = 0;
+    }
+    this.stopSse();
+  }
+
+  private async pollSessionStatuses(): Promise<void> {
+    for (const project of this.projects) {
+      await this.pollProjectSessionStatus(project);
+    }
+  }
+
+  private async pollProjectSessionStatus(project: OpenCodeProject): Promise<void> {
+    const remoteSessionId = project.remoteSessionId;
+    if (!remoteSessionId) {
+      return;
+    }
+
+    const client = new OpenCodeApiClient(project.url, project.username, project.authToken, project.path);
+    const messages = await client.getMessages(remoteSessionId, 1);
+    if (messages.length === 0) {
+      return;
+    }
+
+    const latest = messages[0];
+    const latestId = latest.info.id;
+    if (!latestId) {
+      return;
+    }
+
+    const isWorking = this.isMessageRunning(latest);
+    const previousId = this.latestMessageIds[project.id] || '';
+    this.latestMessageIds[project.id] = latestId;
+    if (previousId.length === 0) {
+      if (isWorking) {
+        this.applyProjectRuntimeState(project, isWorking, latestId, 'poll');
+      }
+      return;
+    }
+
+    if (previousId !== latestId || project.isWorking !== isWorking) {
+      this.applyProjectRuntimeState(project, isWorking, latestId, 'poll');
+    }
+  }
+
+  private isMessageRunning(message: OpenCodeMessage): boolean {
+    return message.parts.some((part: OpenCodeMessagePart): boolean => {
+      return part.status === 'pending' || part.status === 'running';
+    });
+  }
+
+  private applyProjectRuntimeState(project: OpenCodeProject, isWorking: boolean, completionKey: string, source: string): void {
+    const wasWorking = project.isWorking === true;
+    const workingChanged = project.isWorking !== isWorking;
+    project.isWorking = isWorking;
+    let unreadChanged = false;
+    if (!isWorking) {
+      unreadChanged = this.incrementUnreadForCompletion(project, completionKey, wasWorking, source);
+    }
+    if (workingChanged || unreadChanged) {
+      console.info('[OpenCodeCore] runtime state',
+        'source:', source,
+        'projectId:', project.id,
+        'isWorking:', project.isWorking,
+        'unreadCount:', project.unreadCount);
+      this.saveProjects();
+      this.notifySessionsChanged();
+    }
+  }
+
+  private incrementUnreadForCompletion(project: OpenCodeProject, completionKey: string, wasWorking: boolean, source: string): boolean {
+    if (!wasWorking && completionKey.length === 0) {
+      return false;
+    }
+
+    const dedupeKey = completionKey.length > 0 ? completionKey : `${source}:${Date.now().toString()}`;
+    if (!wasWorking && this.unreadCompletionKeys[project.id] === dedupeKey) {
+      return false;
+    }
+
+    this.unreadCompletionKeys[project.id] = dedupeKey;
+    const wasLeftCurrentProject = this.leftCurrentProject === true && this.currentProjectId === project.id;
+    if (this.currentProjectId === project.id && !wasLeftCurrentProject) {
+      return false;
+    }
+
+    project.unreadCount += 1;
+    if (wasLeftCurrentProject) {
+      this.leftCurrentProject = false;
+    }
+    return true;
+  }
+
   public startSse(projectId: string): void {
     if (!OpenCodeCore.SSE_ENABLED) {
       console.info('[OpenCodeCore] startSse: SSE is disabled by configuration');
+      return;
+    }
+
+    if (this.sseRequest && this.sseProjectId === projectId) {
+      console.debug('[OpenCodeCore] startSse: existing SSE connection reused:', projectId);
       return;
     }
 
@@ -1174,6 +1302,7 @@ export class OpenCodeCore {
       return;
     }
     this.stopSse();
+    this.sseProjectId = projectId;
 
     const url = `${project.url.replace(/\/+$/, '')}/event`;
     const headers: Record<string, string> = {
@@ -1201,9 +1330,10 @@ export class OpenCodeCore {
       console.info('[OpenCodeCore][SSE] stream ended, reconnecting in 3s...');
       this.sseRequest = null;
       this.sseBuffer = '';
+      this.sseProjectId = projectId;
       setTimeout(() => {
         const proj = this.projects.find(p => p.id === projectId);
-        if (proj && proj.id === projectId) {
+        if (proj && this.sseRequest === null && this.sseProjectId === projectId) {
           this.startSse(projectId);
         }
       }, 3000);
@@ -1235,6 +1365,7 @@ export class OpenCodeCore {
       this.sseRequest.destroy();
       this.sseRequest = null;
     }
+    this.sseProjectId = '';
     this.sseBuffer = '';
   }
 
@@ -1293,19 +1424,13 @@ export class OpenCodeCore {
           const status = (props?.['status'] as Record<string, Object>) || {};
           const statusType = status?.['type'] as string;
           const isWorking = statusType === 'busy' || statusType === 'retry';
-          if (project.isWorking !== isWorking) {
-            project.isWorking = isWorking;
-            this.saveProjects();
-            this.notifySessionsChanged();
-          }
+          this.applyProjectRuntimeState(project, isWorking, sessionID || '', 'sse:session.status');
         }
         break;
 
       case 'session.idle':
         if (project) {
-          project.isWorking = false;
-          this.saveProjects();
-          this.notifySessionsChanged();
+          this.applyProjectRuntimeState(project, false, sessionID || '', 'sse:session.idle');
         }
         this.streamMessageCallback?.({
           sessionID: sessionID || '',
@@ -1411,8 +1536,14 @@ export class OpenCodeCore {
   private async setProjectWorking(projectId: string, working: boolean): Promise<void> {
     const project = this.projects.find(p => p.id === projectId);
     if (project) {
+      const beforeWorking = project.isWorking;
       project.isWorking = working;
-      console.info(`[setProjectWorking] project=${projectId} isWorking=${working}`);
+      console.info('[OpenCodeCore] setProjectWorking',
+        'projectId:', projectId,
+        'before:', beforeWorking,
+        'after:', working,
+        'unreadCount:', project.unreadCount,
+        'hasCallback:', this.sessionsChangedCallback !== null);
       await this.saveProjects();
       this.notifySessionsChanged();
     }

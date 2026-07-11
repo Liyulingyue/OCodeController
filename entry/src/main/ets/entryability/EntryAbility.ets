@@ -16,6 +16,7 @@ export default class EntryAbility extends UIAbility {
 
     const core = OpenCodeCore.getInstance();
     core.setSessionsChangedCallback((timestamp: number) => {
+      console.info('[EntryAbility] sessionsChangedCallback -> refreshSessionsNow:', timestamp);
       AppStorage.setOrCreate<string>('refreshSessionsNow', timestamp.toString());
     });
 

@@ -3,6 +3,7 @@ import { ChatViewModel, DisplayMessage } from '../viewmodel/ChatViewModel';
 import { parseMessageSegments, MessageSegment, MessageSegmentType, parseMarkdown, MarkdownSegment, MarkdownType } from '../utils/MessageParser';
 import { KeyboardAvoidMode } from '@kit.ArkUI';
 import router from '@ohos.router';
+import promptAction from '@ohos.promptAction';
 
 interface MessagePart {
   type: string;
@@ -41,6 +42,61 @@ interface PendingPermission {
   metadata?: Record<string, Object>;
 }
 
+class DisplayMessageDataSource implements IDataSource {
+  private listeners: DataChangeListener[] = [];
+  private messages: DisplayMessage[] = [];
+
+  public setMessages(messages: DisplayMessage[]): void {
+    const previous = this.messages;
+    this.messages = messages;
+    if (previous.length === messages.length) {
+      let canPatchRows = true;
+      for (let index = 0; index < messages.length; index++) {
+        if (previous[index].id !== messages[index].id) {
+          canPatchRows = false;
+          break;
+        }
+      }
+      if (canPatchRows) {
+        for (let index = 0; index < messages.length; index++) {
+          const before = previous[index];
+          const after = messages[index];
+          if (before.content !== after.content || before.isLoading !== after.isLoading || before.model !== after.model) {
+            this.listeners.forEach((listener: DataChangeListener) => {
+              listener.onDataChange(index);
+            });
+          }
+        }
+        return;
+      }
+    }
+    this.listeners.forEach((listener: DataChangeListener) => {
+      listener.onDataReloaded();
+    });
+  }
+
+  public totalCount(): number {
+    return this.messages.length;
+  }
+
+  public getData(index: number): DisplayMessage {
+    return this.messages[index];
+  }
+
+  public registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) === -1) {
+      this.listeners.push(listener);
+    }
+  }
+
+  public unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) {
+      this.listeners.splice(index, 1);
+    }
+  }
+}
+
 @Entry
 @Component
 struct ChatPage {
@@ -55,6 +111,7 @@ struct ChatPage {
   @State isLoading: boolean = false;
   @State collapsedIds: string[] = [];
   private scroller: Scroller = new Scroller();
+  private messageDataSource: DisplayMessageDataSource = new DisplayMessageDataSource();
   private core: OpenCodeCore = OpenCodeCore.getInstance();
   private viewModel: ChatViewModel = new ChatViewModel();
   @State realSessionId: string = '';
@@ -63,9 +120,8 @@ struct ChatPage {
   @State lastCachedMsgTime: number = 0;
   @State historyCursor: string = '';
   @State isLoadingHistory: boolean = false;
+  @State historyNotice: string = '';
   @State pendingPermission: PendingPermission | null = null;
-  @State streamingMessageId: string = '';
-  @State streamingContent: string = '';
   @State isImmersiveMode: boolean = true;
   @State displayUsername: string = 'User';
   @StorageLink('themeAccent') themeAccent: string = '#07C160';
@@ -142,7 +198,7 @@ struct ChatPage {
     try {
       const cached = await this.core.getCachedMessages(this.realSessionId);
       if (cached.length > 0) {
-        this.messages = this.viewModel.toDisplayMessages(cached);
+        this.setMessages(this.viewModel.toDisplayMessages(cached));
         const last = this.messages[this.messages.length - 1];
         if (last && last.msgId) {
           this.lastCachedMsgTime = last.timestamp;
@@ -156,6 +212,229 @@ struct ChatPage {
     }
   }
 
+  private setMessages(messages: DisplayMessage[]): void {
+    this.messages = messages;
+    this.messageDataSource.setMessages(messages);
+  }
+
+  private findMessageIndex(messageID: string): number {
+    return this.messages.findIndex((msg: DisplayMessage): boolean => msg.id === messageID);
+  }
+
+  private hasTurnSseAssistant(turnStartIndex: number, userMsgId: string = ''): boolean {
+    let startIndex = turnStartIndex < 0 ? 0 : turnStartIndex;
+    if (userMsgId.length > 0) {
+      const userIndex = this.findMessageIndex(userMsgId);
+      if (userIndex >= 0) {
+        startIndex = userIndex + 1;
+      }
+    }
+    for (let index = startIndex; index < this.messages.length; index++) {
+      const msg = this.messages[index];
+      if (msg.role === 'assistant' && !msg.id.startsWith('loading-') && msg.content.trim().length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private removeTemporarySendPlaceholders(userMsgId: string, loadingId: string): void {
+    const retainedUserMsgId = userMsgId;
+    this.setMessages(this.messages.filter((msg: DisplayMessage): boolean =>
+      msg.id === retainedUserMsgId || msg.id !== loadingId
+    ));
+  }
+
+  private replaceTemporaryUserMessage(userMsgId: string, newMsgs: DisplayMessage[]): DisplayMessage[] {
+    const userIndex = this.findMessageIndex(userMsgId);
+    if (userIndex < 0) {
+      return newMsgs;
+    }
+
+    const tempUser = this.messages[userIndex];
+    const replacementIndex = newMsgs.findIndex((msg: DisplayMessage): boolean =>
+      msg.role === 'user' && msg.content === tempUser.content
+    );
+    if (replacementIndex < 0) {
+      return newMsgs;
+    }
+
+    const replacementId = newMsgs[replacementIndex].id;
+    this.messages[userIndex] = newMsgs[replacementIndex];
+    this.setMessages([...this.messages]);
+    return newMsgs.filter((msg: DisplayMessage): boolean => msg.id !== replacementId);
+  }
+
+  private applyHistoryMessageUpdates(historyMessages: DisplayMessage[]): DisplayMessage[] {
+    const newMessages: DisplayMessage[] = [];
+    let changed = false;
+
+    historyMessages.forEach((historyMsg: DisplayMessage) => {
+      const existingIndex = this.findMessageIndex(historyMsg.id);
+      if (existingIndex < 0) {
+        newMessages.push(historyMsg);
+        return;
+      }
+
+      const current = this.messages[existingIndex];
+      const historyHasContent = historyMsg.content.trim().length > 0;
+      const currentNeedsContent = current.isLoading === true ||
+        current.content.trim().length === 0 ||
+        current.content === '思考中...';
+      if (current.role === historyMsg.role && historyHasContent && currentNeedsContent) {
+        this.messages[existingIndex] = historyMsg;
+        changed = true;
+      }
+    });
+
+    if (changed) {
+      this.setMessages([...this.messages]);
+    }
+    return newMessages;
+  }
+
+  private mergeHistoryMessages(historyMessages: DisplayMessage[]): DisplayMessage[] {
+    const hasLocalMessages = this.messages.some((msg: DisplayMessage): boolean =>
+      msg.id.startsWith('user-') || msg.id.startsWith('loading-') || msg.isLoading === true
+    );
+    if (!hasLocalMessages) {
+      return historyMessages;
+    }
+
+    const merged: DisplayMessage[] = [...historyMessages];
+    this.messages.forEach((msg: DisplayMessage) => {
+      const exists = merged.findIndex((item: DisplayMessage): boolean => item.id === msg.id) >= 0;
+      if (!exists) {
+        merged.push(msg);
+      }
+    });
+    return merged;
+  }
+
+  private findLatestLoadingPlaceholderIndex(): number {
+    for (let index = this.messages.length - 1; index >= 0; index--) {
+      const msg = this.messages[index];
+      if (msg.role === 'assistant' && msg.id.startsWith('loading-')) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
+  private upsertAssistantMessage(messageID: string, content: string, isLoading: boolean): void {
+    const index = this.findMessageIndex(messageID);
+    if (index >= 0) {
+      const current = this.messages[index];
+      const next: DisplayMessage = {
+        id: current.id,
+        role: 'assistant',
+        content: content.length > 0 ? content : current.content,
+        timestamp: current.timestamp,
+        isLoading: isLoading,
+      };
+      if (current.model) {
+        next.model = current.model;
+      } else if (this.preferredModel) {
+        next.model = this.preferredModel;
+      }
+      if (current.msgId) {
+        next.msgId = current.msgId;
+      }
+      this.messages[index] = next;
+    } else {
+      const msg: DisplayMessage = {
+        id: messageID,
+        role: 'assistant',
+        content: content,
+        timestamp: Date.now(),
+        isLoading: isLoading,
+      };
+      if (this.preferredModel) {
+        msg.model = this.preferredModel;
+      }
+      msg.msgId = messageID;
+      const loadingIndex = this.findLatestLoadingPlaceholderIndex();
+      if (loadingIndex >= 0) {
+        this.messages[loadingIndex] = msg;
+      } else {
+        this.messages.push(msg);
+      }
+    }
+    this.setMessages([...this.messages]);
+  }
+
+  private appendDeltaToMessage(messageID: string, delta: string): void {
+    if (!messageID || !delta) {
+      return;
+    }
+
+    const index = this.findMessageIndex(messageID);
+    const isNewMessage = index < 0;
+    if (isNewMessage) {
+      const msg: DisplayMessage = {
+        id: messageID,
+        role: 'assistant',
+        content: delta,
+        timestamp: Date.now(),
+        isLoading: true,
+        msgId: messageID,
+      };
+      if (this.preferredModel) {
+        msg.model = this.preferredModel;
+      }
+      const loadingIndex = this.findLatestLoadingPlaceholderIndex();
+      if (loadingIndex >= 0) {
+        this.messages[loadingIndex] = msg;
+        this.setMessages([...this.messages]);
+      } else {
+        this.setMessages([...this.messages, msg]);
+      }
+      this.scrollToBottom();
+      console.info('[ChatPage] streaming message created from delta:', messageID);
+      return;
+    }
+
+    const current = this.messages[index];
+    const next: DisplayMessage = {
+      id: current.id,
+      role: 'assistant',
+      content: current.content + delta,
+      timestamp: current.timestamp,
+      isLoading: true,
+    };
+    if (current.model) {
+      next.model = current.model;
+    }
+    if (current.msgId) {
+      next.msgId = current.msgId;
+    }
+    this.messages[index] = next;
+    this.setMessages([...this.messages]);
+  }
+
+  private formatSseMessage(info: Record<string, Object>): string {
+    const rawParts = info['parts'] as Object[] | undefined;
+    if (!Array.isArray(rawParts)) {
+      return '';
+    }
+
+    const parts: string[] = [];
+    rawParts.forEach((item: Object) => {
+      const part = item as Record<string, Object>;
+      const type = part['type'] as string;
+      const text = (part['text'] as string) || '';
+      if (type === 'text' && text.length > 0) {
+        parts.push(text);
+      } else if (type === 'reasoning' && text.length > 0) {
+        parts.push(`<思考>\n${text}\n</思考>`);
+      } else if (type === 'tool') {
+        const tool = (part['tool'] as string) || 'unknown';
+        parts.push(`[Tool: ${tool}]`);
+      }
+    });
+    return parts.join('\n\n');
+  }
+
   aboutToDisappear() {
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.OFFSET);
     this.core.saveDraft(this.sessionId, this.inputText);
@@ -163,7 +442,14 @@ struct ChatPage {
     if (OpenCodeCore.SSE_ENABLED) {
       this.core.stopSse();
     }
-    AppStorage.setOrCreate<string>('refreshSessionsNow', Date.now().toString());
+    const refreshAt = Date.now().toString();
+    console.info('[ChatPage] aboutToDisappear request sessions refresh',
+      'sessionId:', this.sessionId,
+      'realSessionId:', this.realSessionId,
+      'isWorking:', this.core.isProjectWorking(this.sessionId),
+      'refreshAt:', refreshAt);
+    AppStorage.setOrCreate<string>('needRefreshSessions', 'true');
+    AppStorage.setOrCreate<string>('refreshSessionsNow', refreshAt);
   }
 
   private handleSseEvent(event: SseEvent): void {
@@ -186,42 +472,76 @@ struct ChatPage {
         break;
 
       case 'session.status':
-        console.info('[ChatPage] session.status:', (props?.['status'] as Record<string, Object>)?.['type']);
+        const status = props?.['status'] as Record<string, Object>;
+        const statusType = (status?.['type'] as string) || '';
+        console.info('[ChatPage] session.status:', statusType);
+        if (statusType === 'idle') {
+          this.finalizeStreamingMessage();
+        }
         break;
 
       case 'message.updated':
-        console.info('[ChatPage] message updated');
         const info = props?.['info'] as Record<string, Object>;
-        if (info) {
-          const msgId = info?.['id'] as string;
-          if (msgId && this.streamingMessageId !== msgId) {
-            this.streamingMessageId = msgId;
-            this.streamingContent = '';
+        if (!info) {
+          break;
+        }
+        const msgId = (info['id'] as string) || '';
+        const role = (info['role'] as string) || '';
+        const finish = (info['finish'] as string) || '';
+        if (!msgId) {
+          break;
+        }
+        if (role === 'assistant') {
+          const existed = this.findMessageIndex(msgId) >= 0;
+          this.upsertAssistantMessage(msgId, this.formatSseMessage(info), finish.length === 0);
+          if (!existed) {
+            console.info('[ChatPage] message.updated created assistant:', msgId);
+            this.scrollToBottom();
           }
+          if (finish.length > 0) {
+            console.info('[ChatPage] message.updated completed assistant:', msgId, 'finish:', finish);
+          }
+        } else if (role === 'user') {
+          console.debug('[ChatPage] message.updated ignored user:', msgId);
         }
         break;
 
       case 'text.delta':
-        console.debug('[ChatPage] text delta:', props?.['delta']);
+        console.debug('[ChatPage] text.delta length:', ((props?.['delta'] as string) || '').length);
         const delta = (props?.['delta'] as string) || '';
         if (delta) {
-          this.streamingContent += delta;
-          this.updateStreamingMessage();
+          this.appendDeltaToMessage((props?.['messageID'] as string) || '', delta);
+        }
+        break;
+
+      case 'message.part.updated':
+        const updatedPart = props?.['part'] as Record<string, Object>;
+        const updatedPartType = (updatedPart?.['type'] as string) || '';
+        const updatedPartText = (updatedPart?.['text'] as string) || '';
+        const updatedMessageID = (props?.['messageID'] as string) || '';
+        console.debug('[ChatPage] message.part.updated length:', updatedPartText.length);
+        if (updatedMessageID && updatedPartType === 'text' && updatedPartText.length > 0) {
+          const existed = this.findMessageIndex(updatedMessageID) >= 0;
+          this.upsertAssistantMessage(updatedMessageID, updatedPartText, true);
+          if (!existed) {
+            console.info('[ChatPage] message.part.updated created assistant:', updatedMessageID);
+            this.scrollToBottom();
+          }
         }
         break;
 
       case 'message.part.delta':
-        console.debug('[ChatPage] message.part.delta');
+        console.debug('[ChatPage] message.part.delta length:', (((props?.['part'] as Record<string, Object>)?.['text'] as string) || '').length);
         const part = props?.['part'] as Record<string, Object>;
-        const partDelta = part?.['text'] as string | undefined;
-        if (partDelta) {
-          this.streamingContent += partDelta;
-          this.updateStreamingMessage();
+        const partType = (part?.['type'] as string) || '';
+        const partDelta = (part?.['text'] as string) || '';
+        if (partType === 'text' && partDelta.length > 0) {
+          this.appendDeltaToMessage((props?.['messageID'] as string) || '', partDelta);
         }
         break;
 
       case 'session.idle':
-        console.info('[ChatPage] session idle');
+        console.info('[ChatPage] session.idle');
         this.finalizeStreamingMessage();
         break;
 
@@ -231,58 +551,43 @@ struct ChatPage {
     }
   }
 
-  private updateStreamingMessage(): void {
-    if (!this.streamingMessageId) {
-      return;
-    }
-    const idx = this.messages.findIndex(m => m.id === this.streamingMessageId);
-    if (idx >= 0) {
-      this.messages[idx].content = this.streamingContent;
-      this.messages[idx].isLoading = true;
-      this.messages = [...this.messages];
-      this.scrollToBottom();
-    } else {
-      const loadingIdx = this.messages.findIndex(m => m.isLoading === true && m.role === 'assistant');
-      if (loadingIdx >= 0) {
-        this.messages[loadingIdx] = {
-          id: this.streamingMessageId,
-          role: 'assistant',
-          content: this.streamingContent,
-          timestamp: this.messages[loadingIdx].timestamp,
-          isLoading: true,
-        };
-      } else {
-        this.messages = [...this.messages, {
-          id: this.streamingMessageId,
-          role: 'assistant',
-          content: this.streamingContent,
-          timestamp: Date.now(),
-          isLoading: true,
-        }];
-      }
-      this.messages = [...this.messages];
-      this.scrollToBottom();
-    }
-  }
-
   private finalizeStreamingMessage(): void {
-    const loadingIdx = this.messages.findIndex(m => m.isLoading === true && m.role === 'assistant' && m.id !== this.streamingMessageId);
-    if (loadingIdx >= 0) {
-      this.messages = this.messages.filter(m => m.id !== this.messages[loadingIdx].id);
-    }
+    const nextMessages: DisplayMessage[] = [];
+    let changed = false;
 
-    if (this.streamingMessageId) {
-      const idx = this.messages.findIndex(m => m.id === this.streamingMessageId);
-      if (idx >= 0) {
-        this.messages[idx].content = this.streamingContent;
-        this.messages[idx].isLoading = false;
-        this.messages = [...this.messages];
+    for (let index = 0; index < this.messages.length; index++) {
+      const msg = this.messages[index];
+      if (msg.role === 'assistant' && msg.isLoading === true) {
+        if (msg.content.trim().length === 0 || msg.content === '思考中...') {
+          changed = true;
+          continue;
+        }
+        const finished: DisplayMessage = {
+          id: msg.id,
+          role: msg.role,
+          content: msg.content,
+          timestamp: msg.timestamp,
+          isLoading: false,
+        };
+        if (msg.model) {
+          finished.model = msg.model;
+        }
+        if (msg.msgId) {
+          finished.msgId = msg.msgId;
+        }
+        nextMessages.push(finished);
+        changed = true;
+      } else {
+        nextMessages.push(msg);
       }
     }
-    this.streamingMessageId = '';
-    this.streamingContent = '';
+
+    if (changed) {
+      this.setMessages(nextMessages);
+      this.scrollToBottom();
+    }
     this.isLoading = false;
-    this.scrollToBottom();
+    console.info('[ChatPage] session.idle finalized, messages:', this.messages.length);
   }
 
   private async replyPermission(response: 'once' | 'always' | 'reject'): Promise<void> {
@@ -303,8 +608,10 @@ struct ChatPage {
     }
 
     const loadMode = this.core.getMessageLoadMode();
+    this.historyNotice = '';
 
     if (loadMode === 'latest') {
+      this.isLoadingHistory = true;
       const page = await this.viewModel.loadHistoryPage(
         this.backendUrl,
         this.authToken,
@@ -313,12 +620,20 @@ struct ChatPage {
         undefined,
         20,
         'desc',
-        this.username
+        this.username,
+        5000
       );
       console.info('[ChatPage] loadHistory got', page.items.length, 'items (latest mode)');
-      this.historyCursor = page.cursor.previous || '';
+      if (page.loadFailed === true) {
+        this.historyCursor = '';
+        this.historyNotice = page.items.length > 0 ? '无法连接,已显示本地缓存' : '暂无历史消息';
+        promptAction.showToast({ message: this.historyNotice, duration: 2500 });
+      } else {
+        this.historyCursor = page.cursor.previous || '';
+      }
+      this.setMessages(this.mergeHistoryMessages(page.items));
+      this.isLoadingHistory = false;
       if (page.items.length > 0) {
-        this.messages = page.items;
         this.lastCachedMsgTime = page.items[page.items.length - 1].timestamp;
         if (page.cursor.next) {
           this.lastMsgCursor = this.viewModel.invertCursorForAfter(page.cursor.next);
@@ -335,13 +650,13 @@ struct ChatPage {
       }
       if (hasPending) {
         this.isLoading = true;
-        this.messages = [...this.messages, {
+        this.setMessages([...this.messages, {
           id: pending!.loadingId,
           role: 'assistant',
           content: '思考中...',
           timestamp: Date.now(),
           isLoading: true
-        }];
+        }]);
         this.scrollToBottom();
       }
     } else {
@@ -353,9 +668,9 @@ struct ChatPage {
         (msgs: DisplayMessage[]) => {
           if (msgs.length > 0) {
             if (this.messages.length === 0) {
-              this.messages = msgs;
+              this.setMessages(msgs);
             } else {
-              this.messages = [...msgs, ...this.messages];
+              this.setMessages([...msgs, ...this.messages]);
             }
             const last = this.messages[this.messages.length - 1];
             if (last && last.msgId) {
@@ -365,13 +680,13 @@ struct ChatPage {
           }
           if (hasPending) {
             this.isLoading = true;
-            this.messages = [...this.messages, {
+            this.setMessages([...this.messages, {
               id: pending!.loadingId,
               role: 'assistant',
               content: '思考中...',
               timestamp: Date.now(),
               isLoading: true
-            }];
+            }]);
             this.scrollToBottom();
           }
         },
@@ -396,14 +711,21 @@ struct ChatPage {
         this.historyCursor,
         20,
         'desc',
-        this.username
+        this.username,
+        5000
       );
+      if (page.loadFailed === true) {
+        this.historyNotice = '加载历史消息失败';
+        promptAction.showToast({ message: this.historyNotice, duration: 2500 });
+        return;
+      }
+      this.historyNotice = '';
       this.historyCursor = page.cursor.previous || '';
       const newItems = page.items.filter((msg: DisplayMessage): boolean =>
         this.messages.findIndex((existing: DisplayMessage): boolean => existing.id === msg.id) === -1
       );
       if (newItems.length > 0) {
-        this.messages = [...newItems, ...this.messages];
+        this.setMessages([...newItems, ...this.messages]);
       }
     } catch (e) {
       console.error('[ChatPage] Failed to load previous messages:', e);
@@ -513,7 +835,7 @@ struct ChatPage {
             .alignContent(Alignment.Center)
 
             Column() {
-              if (msg.isLoading) {
+              if (msg.isLoading && (msg.content.length === 0 || msg.content === '思考中...')) {
                 Column() {
                   Row() {
                     LoadingProgress().width(16).height(16)
@@ -667,9 +989,9 @@ struct ChatPage {
 
       Divider().height(0.5).color(this.themeBorderPrimary)
 
-      Scroll(this.scroller) {
-        Column({ space: 8 }) {
-          if (this.isLoadingHistory) {
+      List({ scroller: this.scroller, space: 8 }) {
+        if (this.isLoadingHistory) {
+          ListItem() {
             Row() {
               LoadingProgress().width(14).height(14)
               Text('加载历史消息...')
@@ -680,7 +1002,18 @@ struct ChatPage {
             .height(32)
             .width('100%')
             .justifyContent(FlexAlign.Center)
-          } else if (this.historyCursor.length === 0 && this.messages.length > 0) {
+          }
+        } else if (this.historyNotice.length > 0) {
+          ListItem() {
+            Text(this.historyNotice)
+              .fontSize(12)
+              .fontColor(this.themeTextMuted)
+              .width('100%')
+              .height(32)
+              .textAlign(TextAlign.Center)
+          }
+        } else if (this.historyCursor.length === 0 && this.messages.length > 0) {
+          ListItem() {
             Text('没有更多消息')
               .fontSize(12)
               .fontColor(this.themeTextMuted)
@@ -688,18 +1021,20 @@ struct ChatPage {
               .height(32)
               .textAlign(TextAlign.Center)
           }
-
-          ForEach(this.messages, (msg: DisplayMessage) => {
-            this.buildMessageItem(msg)
-          }, (msg: DisplayMessage) => msg.id)
         }
-        .padding({ top: 12, bottom: 12 })
-        .width('100%')
+
+        LazyForEach(this.messageDataSource, (msg: DisplayMessage) => {
+          ListItem() {
+            this.buildMessageItem(msg)
+          }
+        }, (msg: DisplayMessage) => msg.id)
       }
+      .padding({ top: 12, bottom: 12 })
       .layoutWeight(1)
       .backgroundColor(this.themeBgSecondary)
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
+      .maintainVisibleContentPosition(true)
       .onReachStart(() => this.loadPreviousMessages())
 
       Column() {
@@ -723,7 +1058,7 @@ struct ChatPage {
                 console.info('[ChatPage] Stop button clicked');
                 this.core.cancelPendingRequest();
                 this.isLoading = false;
-                this.messages = this.messages.filter(m => !m.isLoading);
+                this.setMessages(this.messages.filter(m => !m.isLoading));
                 return;
               }
               this.sendMessage();
@@ -829,12 +1164,12 @@ struct ChatPage {
         }
       } catch (e) {
         const err = e as Error;
-        this.messages = [...this.messages, {
+        this.setMessages([...this.messages, {
           id: `err-${Date.now()}`,
           role: 'assistant',
           content: `创建后端会话失败: ${err.message || String(e)}`,
           timestamp: Date.now()
-        }];
+        }]);
         this.isLoading = false;
         return;
       }
@@ -844,31 +1179,27 @@ struct ChatPage {
       }
     }
 
-    if (OpenCodeCore.SSE_ENABLED) {
-      this.streamingMessageId = '';
-      this.streamingContent = '';
-    }
-
+    const turnStartIndex = this.messages.length;
     const userMsgId = `user-${Date.now()}`;
-    this.messages = [...this.messages, {
+    this.setMessages([...this.messages, {
       id: userMsgId,
       role: 'user',
       content: text,
       timestamp: Date.now()
-    }];
+    }]);
     this.inputText = '';
     this.isLoading = true;
     this.scrollToBottom();
 
     const beforeCursor = this.lastMsgCursor;
     const loadingId = `loading-${Date.now()}`;
-    this.messages = [...this.messages, {
+    this.setMessages([...this.messages, {
       id: loadingId,
       role: 'assistant',
       content: '思考中...',
       timestamp: Date.now(),
       isLoading: true
-    }];
+    }]);
 
     const currentPreferredModel = this.core.getProjectById(this.sessionId)?.preferredModel || '';
     const proj = this.core.getProjectById(this.sessionId);
@@ -887,17 +1218,17 @@ struct ChatPage {
         if (this.isLoading) {
           this.isLoading = false;
         }
+        this.removeTemporarySendPlaceholders(userMsgId, respLoadingId);
+        const turnHasSseAssistant = this.hasTurnSseAssistant(turnStartIndex, userMsgId);
 
         if (error) {
-          this.messages = this.messages.filter(m => m.id !== respLoadingId && m.id !== this.streamingMessageId);
-          this.streamingMessageId = '';
-          this.streamingContent = '';
-          this.messages = [...this.messages, {
+          console.info('[ChatPage] sendMessage error:', error);
+          this.setMessages([...this.messages, {
             id: `error-${Date.now()}`,
             role: 'assistant',
             content: error,
             timestamp: Date.now()
-          }];
+          }]);
           this.scrollToBottom();
           return;
         }
@@ -905,41 +1236,58 @@ struct ChatPage {
         if (response) {
           let newMsgs: DisplayMessage[] = [];
           let newRawMsgs: OpenCodeMessage[] | undefined;
-          if (beforeCursor) {
+          const responseContent = this.viewModel.formatMessage(response);
+          if (beforeCursor || responseContent.trim().length === 0) {
+            const completionCursor = beforeCursor.length > 0 ? beforeCursor : undefined;
+            const completionOrder = beforeCursor.length > 0 ? 'asc' : 'desc';
             const page = await this.viewModel.loadHistoryPage(
               this.backendUrl,
               this.authToken,
               this.directory,
               this.realSessionId,
-              beforeCursor,
+              completionCursor,
               50,
-              'asc',
+              completionOrder,
               this.username
             );
-            newMsgs = page.items.filter(m => m.timestamp > this.lastCachedMsgTime);
-            newRawMsgs = page.rawMessages?.filter(m => m.info?.time?.created > this.lastCachedMsgTime);
+            newMsgs = this.applyHistoryMessageUpdates(page.items);
+            newRawMsgs = page.rawMessages?.filter((msg: OpenCodeMessage): boolean =>
+              this.findMessageIndex(msg.info.id) === -1
+            );
             if (page.cursor.next) {
               this.lastMsgCursor = this.viewModel.invertCursorForAfter(page.cursor.next);
             }
           }
-          this.messages = this.messages.filter(m => m.id !== respLoadingId && m.id !== userMsgId);
+          newMsgs = this.replaceTemporaryUserMessage(userMsgId, newMsgs);
 
-          if (OpenCodeCore.SSE_ENABLED && this.streamingMessageId) {
+          if (turnHasSseAssistant) {
             console.info('[ChatPage] SSE streaming active, skipping HTTP response message');
-          } else if (newMsgs.length > 0) {
-            this.messages = [...this.messages, ...newMsgs];
+            if (newMsgs.length > 0) {
+              this.setMessages([...this.messages, ...newMsgs]);
+            }
           } else {
-            this.messages = [...this.messages, {
-              id: response.info?.id || `resp-${Date.now()}`,
-              role: 'assistant',
-              content: this.viewModel.formatMessage(response),
-              timestamp: Date.now(),
-              model: this.preferredModel
-            }];
+            if (response.info.id && responseContent.trim().length > 0) {
+              this.upsertAssistantMessage(response.info.id, responseContent, false);
+              newMsgs = newMsgs.filter((msg: DisplayMessage): boolean => msg.id !== response.info.id);
+            }
+            if (newMsgs.length > 0) {
+              this.setMessages([...this.messages, ...newMsgs]);
+            } else {
+              if (!response.info.id && responseContent.trim().length > 0) {
+                this.setMessages([...this.messages, {
+                  id: `resp-${Date.now()}`,
+                  role: 'assistant',
+                  content: responseContent,
+                  timestamp: Date.now(),
+                  model: this.preferredModel
+                }]);
+              }
+            }
           }
           if (newRawMsgs && newRawMsgs.length > 0) {
             this.viewModel.appendCachedMessages(this.realSessionId, newRawMsgs);
           }
+          this.finalizeStreamingMessage();
           this.scrollToBottom();
           this.core.clearDraft(this.sessionId);
         }

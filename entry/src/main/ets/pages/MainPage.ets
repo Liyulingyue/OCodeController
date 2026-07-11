@@ -31,9 +31,16 @@ struct MainPage {
   }
 
   onPageShow() {
-    if (this.needRefreshSessions === 'true') {
-      this.needRefreshSessions = '';
-      AppStorage.setOrCreate<string>('refreshSessionsNow', Date.now().toString());
+    const needRefreshSessions = AppStorage.get<string>('needRefreshSessions') ?? '';
+    console.info('[MainPage] onPageShow',
+      'needRefreshSessions:', needRefreshSessions,
+      'linkedNeedRefreshSessions:', this.needRefreshSessions,
+      'currentTab:', this.currentTab);
+    if (needRefreshSessions === 'true') {
+      const refreshAt = Date.now().toString();
+      AppStorage.setOrCreate<string>('needRefreshSessions', '');
+      console.info('[MainPage] trigger refreshSessionsNow:', refreshAt);
+      AppStorage.setOrCreate<string>('refreshSessionsNow', refreshAt);
     }
   }
 
