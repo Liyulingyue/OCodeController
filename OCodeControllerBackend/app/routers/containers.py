@@ -16,6 +16,7 @@ from app.core.docker import (
     is_running,
     start_container as docker_start,
     stop_container as docker_stop,
+    remove_container,
 )
 from app.config import settings
 
