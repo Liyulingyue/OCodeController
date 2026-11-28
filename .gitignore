@@ -1,6 +1,5 @@
 /node_modules
 /oh_modules
-/local.properties
 /.idea
 **/build
 /.hvigor
@@ -15,12 +14,16 @@
 /reference/
 /references/
 
+# ZCode 工作区配置
+.zcode/
+
 # IDE patterns
 .DS_Store
 *.iml
 *.iws
+.idea/
 
-# HarmonyOS specific
+# HarmonyOS specific（legacy 归档同样适用）
 .preview/
 build/
 .output/

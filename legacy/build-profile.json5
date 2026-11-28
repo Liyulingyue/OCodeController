@@ -1,6 +1,20 @@
 {
   "app": {
-    "signingConfigs": [],
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "storeFile": "D:/OpenCodeController签名/OCodeController.p12",
+          "storePassword": "00000019FC84DFF96F0479E99E4E8EF7D52F5DFE144EC371346C0CCC4AA1A7B7EC3C2C8170D8695C7D",
+          "keyAlias": "ocodecontroller",
+          "keyPassword": "00000019AC3FABC2DF720B1727A1C025C5F77775B9820A9932764C164BF4D6A4C5C1362145E1B0774C",
+          "signAlg": "SHA256withECDSA",
+          "profile": "D:/OpenCodeController签名/OCodeController发布Release.p7b",
+          "certpath": "D:/OpenCodeController签名/OCodeController发布.cer"
+        }
+      }
+    ],
     "products": [
       {
         "name": "default",

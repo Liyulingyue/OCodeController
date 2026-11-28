@@ -1,5 +1,27 @@
 ﻿# OCodeController
 
+> ⚠️ **鸿蒙原生版已冻结归档至 `legacy/`**（tag: `legacy-arkts-final`），仅作历史参考，不再维护。
+> 继任者是 **`pwa/` 目录下的 PWA 版本**（React + Vite + TS），功能对齐并启用 SSE 流式。冻结原因与决策记录见 git 历史与 `pwa/docs/`。
+
+## PWA 版本（当前主线）
+
+```bash
+cd pwa
+npm install
+npm run dev      # 开发，http://localhost:5173
+npm run build    # 产物在 pwa/dist（含 Service Worker 与 manifest）
+```
+
+- 客户端直连用户配置的 OpenCode 后端（Basic Auth），HTTPS 部署的 PWA 要求后端同样可达 via HTTPS（Mixed Content 限制）。
+- **双协议适配**：自动探测后端是新版（`opencode serve`，`/api/` 前缀，强制鉴权）还是旧版（`opencode web --port`，裸路径）。
+  新版后端从非 localhost 源访问时需 `opencode serve --cors <PWA 源>` 开放跨域。
+- 账户与云同步默认使用 `https://ocodecontroller.liyulingyue.com`（`OCodeControllerBackend/` 为其服务端）。
+- API 契约与 legacy 踩坑记录见 [pwa/docs/opencode-api.md](pwa/docs/opencode-api.md)。
+
+---
+
+## 以下为 legacy 鸿蒙原生版说明（已冻结）
+
 OCodeController 是一个基于 OpenHarmony/HarmonyOS 开发的项目，旨在将 [OpenCode](https://github.com/anomalyco/opencode.git) 的 Web 页面功能封装为真正的原生手机 App 体验。
 
 ## 项目目标
