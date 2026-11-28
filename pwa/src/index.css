@@ -1,0 +1,112 @@
+@import 'tailwindcss';
+
+/* 主题 CSS 变量由 src/theme/themes.ts 在运行时写入 documentElement，
+   这里通过 @theme inline 映射为 Tailwind 语义色，实现随主题/深浅色实时切换。 */
+@theme inline {
+  --color-accent: var(--oc-accent);
+  --color-page: var(--oc-bg-primary);
+  --color-subtle: var(--oc-bg-secondary);
+  --color-surface: var(--oc-surface);
+  --color-primary: var(--oc-text-primary);
+  --color-secondary: var(--oc-text-secondary);
+  --color-muted: var(--oc-text-muted);
+  --color-line: var(--oc-border);
+  --color-line-light: var(--oc-border-light);
+  --color-user-bubble: var(--oc-chat-user-bg);
+  --color-working: var(--oc-status-working);
+  --color-unread: var(--oc-status-unread);
+  --color-code-bg: var(--oc-code-bg);
+}
+
+html {
+  height: 100%;
+}
+
+body {
+  height: 100%;
+  margin: 0;
+  background-color: var(--oc-bg-primary);
+  color: var(--oc-text-primary);
+  font-family: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#root {
+  height: 100dvh;
+}
+
+/* 底部安全区（iPhone 小黑条等） */
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom), 0px);
+}
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top), 0px);
+}
+
+/* ---- Markdown 内容（聊天助手气泡内） ---- */
+.md-body {
+  font-size: 15px;
+  line-height: 1.6;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.md-body p {
+  margin: 0.35em 0;
+}
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+  font-weight: 600;
+  margin: 0.6em 0 0.3em;
+  font-size: 1.05em;
+}
+.md-body ul, .md-body ol {
+  margin: 0.35em 0;
+  padding-left: 1.4em;
+}
+.md-body ul { list-style: disc; }
+.md-body ol { list-style: decimal; }
+.md-body li { margin: 0.15em 0; }
+.md-body a {
+  color: var(--oc-accent);
+  text-decoration: underline;
+}
+.md-body blockquote {
+  border-left: 3px solid var(--oc-border);
+  margin: 0.4em 0;
+  padding-left: 0.7em;
+  color: var(--oc-text-secondary);
+}
+.md-body code {
+  background: var(--oc-code-bg);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-size: 0.875em;
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+}
+.md-body pre {
+  background: var(--oc-code-bg);
+  border: 1px solid var(--oc-border-light);
+  border-radius: 8px;
+  padding: 0.7em 0.9em;
+  overflow-x: auto;
+  margin: 0.5em 0;
+}
+.md-body pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.md-body table {
+  border-collapse: collapse;
+  margin: 0.5em 0;
+  font-size: 0.9em;
+}
+.md-body th, .md-body td {
+  border: 1px solid var(--oc-border);
+  padding: 0.3em 0.6em;
+}
+.md-body hr {
+  border: none;
+  border-top: 1px solid var(--oc-border);
+  margin: 0.8em 0;
+}

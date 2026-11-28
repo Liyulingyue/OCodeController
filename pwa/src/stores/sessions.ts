@@ -1,0 +1,108 @@
+// 会话（本地项目）store（persist）
+// 一个「会话」= 本地配置项，绑定某个后端 + 工作目录，首次发消息时惰性创建远程会话（remoteSessionId）。
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+
+export interface SessionMeta {
+  id: string;
+  title: string;
+  backendId: string;
+  directory: string;
+  remoteSessionId?: string;
+  preferredModel?: string;
+  lastAccess: number;
+  /** 生成进行中（SSE session.status / 本地发送驱动）→ 蓝点 */
+  isWorking: boolean;
+  /** 未读数（离开会话期间收到回复）→ 红点 + 计数 */
+  unreadCount: number;
+  hasDraft?: boolean;
+}
+
+interface SessionsState {
+  sessions: SessionMeta[];
+  add: (s: Omit<SessionMeta, 'id' | 'lastAccess' | 'isWorking' | 'unreadCount'>) => SessionMeta;
+  update: (id: string, patch: Partial<SessionMeta>) => void;
+  remove: (id: string) => void;
+  byId: (id: string) => SessionMeta | undefined;
+  touch: (id: string) => void;
+  enter: (id: string) => void;       // 进入会话：清未读、置活跃
+  setWorking: (id: string, working: boolean) => void;
+  addUnread: (id: string) => void;
+  /** 后端绑定变更时（如后端被删除）清理悬挂引用 */
+  detachBackend: (backendId: string) => void;
+}
+
+function newId(): string {
+  return crypto.randomUUID();
+}
+
+function sortSessions(list: SessionMeta[]): SessionMeta[] {
+  return [...list].sort((a, b) => b.lastAccess - a.lastAccess);
+}
+
+export const useSessions = create<SessionsState>()(
+  persist(
+    (set, get) => ({
+      sessions: [],
+
+      add: (s) => {
+        const session: SessionMeta = { ...s, id: newId(), lastAccess: Date.now(), isWorking: false, unreadCount: 0 };
+        set({ sessions: sortSessions([session, ...get().sessions]) });
+        return session;
+      },
+
+      update: (id, patch) => {
+        set({
+          sessions: sortSessions(
+            get().sessions.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+          ),
+        });
+      },
+
+      remove: (id) => {
+        set({ sessions: get().sessions.filter((s) => s.id !== id) });
+      },
+
+      byId: (id) => get().sessions.find((s) => s.id === id),
+
+      touch: (id) => {
+        get().update(id, { lastAccess: Date.now() });
+      },
+
+      enter: (id) => {
+        const session = get().sessions.find((s) => s.id === id);
+        if (!session) return;
+        get().update(id, { lastAccess: Date.now(), unreadCount: 0 });
+      },
+
+      setWorking: (id, working) => {
+        const session = get().sessions.find((s) => s.id === id);
+        if (session && session.isWorking !== working) {
+          get().update(id, { isWorking: working });
+        }
+      },
+
+      addUnread: (id) => {
+        const session = get().sessions.find((s) => s.id === id);
+        if (session) get().update(id, { unreadCount: session.unreadCount + 1 });
+      },
+
+      detachBackend: (backendId) => {
+        const affected = get().sessions.filter((s) => s.backendId === backendId);
+        if (affected.length === 0) return;
+        set({
+          sessions: get().sessions.map((s) =>
+            s.backendId === backendId ? { ...s, backendId: '' } : s,
+          ),
+        });
+      },
+    }),
+    {
+      name: 'ocode-sessions',
+      // isWorking 是瞬态，刷新页面后不恢复（避免蓝点僵死）
+      partialize: (state) => ({
+        sessions: state.sessions.map(({ isWorking: _w, ...rest }) => ({ ...rest, isWorking: false })),
+      }),
+    },
+  ),
+);

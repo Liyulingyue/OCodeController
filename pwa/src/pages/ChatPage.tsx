@@ -1,0 +1,547 @@
+// 聊天页：SSE 渐进渲染 + 发送收尾 + 权限审批 + 分页历史 + 草稿 + 停止
+// 协议差异（v1 阻塞 POST / v2 prompt+wait）由 api 层适配，本页面向归一化事件。
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router';
+import TopBar from '../components/TopBar';
+import Sheet from '../components/Sheet';
+import MessageView from '../components/MessageView';
+import { opencodeApi } from '../api/opencodeClient';
+import { connectEventStream } from '../api/sse';
+import type { AppSseEvent, SseConnection, SseHandlers } from '../api/sse';
+import type { OpenCodeMessage } from '../api/types';
+import type { DisplayMessage } from '../chat/display';
+import { toDisplay } from '../chat/display';
+import { plainText } from '../chat/messageBlocks';
+import { useBackends } from '../stores/backends';
+import { useSessions } from '../stores/sessions';
+import { useSettings } from '../stores/settings';
+import { appendMessages, loadDraft, loadMessages, saveDraft } from '../db/store';
+
+interface PendingPermission {
+  requestId: string;
+  permission: string;
+  patterns: string[];
+}
+
+function localId(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID()}`;
+}
+
+function userRawMessage(text: string): OpenCodeMessage {
+  return {
+    info: { id: localId('user'), sessionID: '', role: 'user', time: { created: Date.now() } },
+    parts: [{ id: '', type: 'text', text }],
+  };
+}
+
+export default function ChatPage() {
+  const { id = '' } = useParams();
+  const navigate = useNavigate();
+  const meta = useSessions((s) => s.sessions.find((x) => x.id === id));
+  const backend = useBackends((s) => s.backends.find((b) => b.id === meta?.backendId));
+
+  const [messages, setMessages] = useState<DisplayMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+  const [streaming, setStreaming] = useState<{ messageId: string; content: string } | null>(null);
+  const [historyCursor, setHistoryCursor] = useState('');
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [permission, setPermission] = useState<PendingPermission | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
+
+  const sseRef = useRef<SseConnection | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const nearBottomRef = useRef(true);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const historyCursorRef = useRef('');
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  /** 流式状态镜像：SSE 事件回调高频触发，业务判断走 ref，state 只负责渲染 */
+  const streamingRef = useRef<{ messageId: string; content: string } | null>(null);
+  const messagesRef = useRef<DisplayMessage[]>([]);
+  /** 已同步到会话的模型（v2 会话级模型；变化时发 sendPrompt 前先 syncSessionModel） */
+  const appliedModelRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  const remoteId = meta?.remoteSessionId ?? '';
+  const directory = meta?.directory ?? '/';
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    requestAnimationFrame(() => {
+      scrollRef.current?.scrollTo({
+        top: scrollRef.current.scrollHeight,
+        behavior: smooth ? 'smooth' : 'auto',
+      });
+    });
+  }, []);
+
+  const appendDisplay = useCallback((...items: DisplayMessage[]) => {
+    setMessages((prev) => [...prev, ...items]);
+  }, []);
+
+  // ---- SSE ----
+
+  /** 把当前流式气泡固化为一条临时正文消息（权威内容以 POST 返回/下次拉取为准） */
+  const finalizeStreaming = useCallback(() => {
+    const cur = streamingRef.current;
+    if (!cur || !cur.content) return;
+    streamingRef.current = null;
+    setStreaming(null);
+    if (abortRef.current) return; // 发送流程进行中：POST 响应是权威，不固化
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.isLoading || m.streamText !== undefined
+          ? { ...m, id: cur.messageId || m.id, isLoading: false, streamText: cur.content, model: m.model }
+          : m,
+      ),
+    );
+  }, []);
+
+  /** 权限审批请求到达：v1 事件自带 ID；v2 事件不带 ID，需拉待审批列表 */
+  const receivePermission = useCallback(
+    (event: Extract<AppSseEvent, { kind: 'permission' }>) => {
+      if (event.requestId) {
+        setPermission({ requestId: event.requestId, permission: event.permission || '', patterns: event.patterns || [] });
+        return;
+      }
+      const session = useSessions.getState().sessions.find((x) => x.id === id);
+      const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
+      if (!session?.remoteSessionId || !be) return;
+      opencodeApi
+        .listPendingPermissions(be, session.directory, session.remoteSessionId)
+        .then((list) => {
+          const first = list[0];
+          if (first) setPermission(first);
+        })
+        .catch(() => {});
+    },
+    [id],
+  );
+
+  const handleSseEvent = useCallback(
+    (event: AppSseEvent) => {
+      const session = useSessions.getState().sessions.find((x) => x.id === id);
+      if (!session?.remoteSessionId) return;
+
+      switch (event.kind) {
+        case 'status':
+          useSessions.getState().setWorking(id, event.working);
+          break;
+        case 'idle':
+          useSessions.getState().setWorking(id, false);
+          finalizeStreaming();
+          break;
+        case 'permission':
+          receivePermission(event);
+          break;
+        case 'delta': {
+          if (!event.delta) break;
+          const cur = streamingRef.current;
+          if (!cur) {
+            streamingRef.current = { messageId: event.messageId, content: event.delta };
+          } else if (cur.messageId && event.messageId && cur.messageId !== event.messageId) {
+            // 新的一条消息开始流式：先固化旧流，再开新流
+            finalizeStreaming();
+            streamingRef.current = { messageId: event.messageId, content: event.delta };
+          } else {
+            streamingRef.current = { messageId: event.messageId || cur.messageId, content: cur.content + event.delta };
+          }
+          const next = streamingRef.current;
+          if (next) setStreaming({ ...next });
+          break;
+        }
+        default:
+          break;
+      }
+    },
+    [id, finalizeStreaming, receivePermission],
+  );
+
+  useEffect(() => {
+    if (!remoteId || !backend) return;
+    const handlers: SseHandlers = {
+      onEvent: handleSseEvent,
+      onStatusChange: setSseConnected,
+    };
+    // connectEventStream 需要先探测协议（异步）；卸载时若尚未建立则直接关闭
+    let stale = false;
+    let conn: SseConnection | null = null;
+    void connectEventStream(backend, directory, remoteId ?? undefined, handlers).then((c) => {
+      if (stale) {
+        c.close();
+        return;
+      }
+      conn = c;
+      sseRef.current = c;
+    });
+    return () => {
+      stale = true;
+      conn?.close();
+      sseRef.current = null;
+    };
+  }, [remoteId, backend, directory, handleSseEvent]);
+
+  // ---- 初始加载 ----
+
+  useEffect(() => {
+    mountedRef.current = true;
+    if (!meta || !backend) return;
+    useSessions.getState().enter(id);
+    appliedModelRef.current = meta.preferredModel || undefined;
+
+    (async () => {
+      // 1) 草稿
+      const draft = await loadDraft(id);
+      if (draft) setInput(draft);
+      // 2) 本地缓存秒显
+      const cached = await loadMessages(sessionKey());
+      if (cached.length > 0) {
+        setMessages(cached.map(toDisplay));
+        scrollToBottom();
+      }
+      // 3) 网络历史
+      try {
+        if (useSettings.getState().historyLoadMode === 'latest') {
+          const page = await opencodeApi.getMessages(backend, directory, sessionKey(), { limit: 20, order: 'desc' });
+          const asc = [...page.messages].reverse();
+          setMessages(asc.map(toDisplay));
+          setHistoryCursor(page.cursor.previous ?? '');
+          historyCursorRef.current = page.cursor.previous ?? '';
+        } else {
+          const page = await opencodeApi.getMessages(backend, directory, sessionKey());
+          setMessages(page.messages.map(toDisplay));
+        }
+      } catch {
+        // 网络失败：保留缓存内容（离线回显）
+      }
+      scrollToBottom();
+    })();
+
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      clearTimeout(draftTimerRef.current);
+      // 卸载时把未保存的草稿落盘
+      const text = inputRef.current?.value ?? '';
+      void saveDraft(id, text).then(() => {
+        useSessions.getState().update(id, { hasDraft: text.length > 0 });
+      });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  function sessionKey(): string {
+    return meta?.remoteSessionId ?? '';
+  }
+
+  // ---- 加载更早消息 ----
+
+  const loadOlder = useCallback(async () => {
+    const cursor = historyCursorRef.current;
+    if (!cursor || loadingOlder || !backend || !meta?.remoteSessionId) return;
+    setLoadingOlder(true);
+    try {
+      const page = await opencodeApi.getMessages(backend, directory, meta.remoteSessionId, {
+        limit: 20,
+        order: 'desc',
+        cursor,
+      });
+      const el = scrollRef.current;
+      const prevHeight = el?.scrollHeight ?? 0;
+      const prevTop = el?.scrollTop ?? 0;
+      const asc = [...page.messages].reverse();
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...asc.map(toDisplay).filter((m) => !seen.has(m.id)), ...prev];
+      });
+      historyCursorRef.current = page.cursor.previous ?? '';
+      setHistoryCursor(page.cursor.previous ?? '');
+      // 保持视口位置：顶部插入了新内容，把 scrollTop 向下补偿高度差
+      requestAnimationFrame(() => {
+        if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
+      });
+    } catch (e) {
+      console.warn('[chat] 加载更早消息失败:', e);
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [backend, directory, loadingOlder, meta?.remoteSessionId]);
+
+  // 顶部哨兵
+  const topSentinelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = topSentinelRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => entries[0]?.isIntersecting && void loadOlder(),
+      { root: scrollRef.current, rootMargin: '80px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loadOlder]);
+
+  // ---- 草稿 ----
+
+  const onInputChange = (text: string) => {
+    setInput(text);
+    clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(async () => {
+      await saveDraft(id, text);
+      useSessions.getState().update(id, { hasDraft: text.length > 0 });
+    }, 500);
+  };
+
+  // ---- 发送 ----
+
+  const handleSend = useCallback(async () => {
+    const text = input.trim();
+    const session = useSessions.getState().sessions.find((x) => x.id === id);
+    const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
+    if (!text || !session || !be || sending) return;
+
+    let rid = session.remoteSessionId ?? '';
+    if (!rid) {
+      // 惰性创建远程会话（创建时携带偏好模型）
+      try {
+        const created = await opencodeApi.createSession(be, session.directory, session.title, session.preferredModel);
+        rid = created.id;
+        useSessions.getState().update(id, { remoteSessionId: rid });
+        appliedModelRef.current = session.preferredModel || undefined;
+      } catch (e) {
+        appendDisplay({
+          id: localId('err'),
+          role: 'assistant',
+          timestamp: Date.now(),
+          error: `创建后端会话失败：${e instanceof Error ? e.message : String(e)}`,
+        });
+        return;
+      }
+    }
+
+    const userMsg: DisplayMessage = {
+      id: localId('user'),
+      role: 'user',
+      timestamp: Date.now(),
+      raw: userRawMessage(text),
+    };
+    const loadingId = localId('loading');
+    const raw = userRawMessage(text);
+    setMessages((prev) => [...prev, userMsg, { id: loadingId, role: 'assistant', timestamp: Date.now(), isLoading: true }]);
+    setInput('');
+    void saveDraft(id, '');
+    useSessions.getState().update(id, { hasDraft: false });
+    setSending(true);
+    useSessions.getState().setWorking(id, true);
+    requestAnimationFrame(() => scrollToBottom(true));
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const isMounted = () => mountedRef.current;
+
+    try {
+      // v2 会话级模型：变更时先同步（v1 空操作，模型随消息发送）
+      const wantModel = session.preferredModel || undefined;
+      if (wantModel !== appliedModelRef.current) {
+        await opencodeApi.syncSessionModel(be, rid, wantModel).catch(() => {});
+        appliedModelRef.current = wantModel;
+      }
+
+      const knownIds = new Set(messagesRef.current.map((m) => m.id));
+      const newMessages = await opencodeApi.sendPrompt(
+        be, session.directory, rid, text, wantModel, knownIds, controller.signal,
+      );
+      // v1 不回传用户消息，补本地乐观副本；v2 回传则直接用服务端记录
+      const hasUserEcho = newMessages.some((m) => m.info.role === 'user');
+      await appendMessages(rid, hasUserEcho ? newMessages : [raw, ...newMessages]);
+
+      if (!isMounted()) {
+        useSessions.getState().addUnread(id);
+        useSessions.getState().touch(id);
+        return;
+      }
+
+      // 展示合并：去掉与本次发送文本相同的用户回声（保留乐观气泡），流式气泡由首条新消息替换
+      const displayNew = newMessages.filter(
+        (m) => !(m.info.role === 'user' && plainText(m).trim() === text),
+      );
+      setMessages((prev) => {
+        let cleaned = prev.filter((m) => m.id !== loadingId);
+        const streamIdx = cleaned.findIndex((m) => m.isLoading || m.streamText !== undefined);
+        if (streamIdx >= 0) {
+          cleaned = [...cleaned];
+          if (displayNew.length > 0) {
+            cleaned[streamIdx] = toDisplay(displayNew[0]);
+            return [...cleaned, ...displayNew.slice(1).map(toDisplay)];
+          }
+          return cleaned.filter((m) => !(m.isLoading || m.streamText !== undefined));
+        }
+        return [...cleaned, ...displayNew.map(toDisplay)];
+      });
+      streamingRef.current = null;
+      setStreaming(null);
+    } catch (e) {
+      await appendMessages(rid, [raw]).catch(() => {});
+      if (!isMounted()) return;
+      const aborted = e instanceof DOMException && e.name === 'AbortError';
+      setMessages((prev) => {
+        const cleaned = prev.filter((m) => m.id !== loadingId);
+        if (aborted) return cleaned;
+        return [...cleaned, {
+          id: localId('err'),
+          role: 'assistant',
+          timestamp: Date.now(),
+          error: e instanceof Error ? e.message : String(e),
+        }];
+      });
+      if (aborted) {
+        streamingRef.current = null;
+        setStreaming(null);
+      }
+    } finally {
+      abortRef.current = null;
+      if (isMounted()) {
+        setSending(false);
+        scrollToBottom(true);
+      }
+      useSessions.getState().setWorking(id, false);
+    }
+  }, [id, input, sending, appendDisplay, scrollToBottom]);
+
+  // ---- 停止 ----
+
+  const handleStop = useCallback(async () => {
+    abortRef.current?.abort();
+    const session = useSessions.getState().sessions.find((x) => x.id === id);
+    const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
+    if (be && session?.remoteSessionId) {
+      opencodeApi.abort(be, session.directory, session.remoteSessionId).catch(() => {});
+    }
+    setMessages((prev) => prev.filter((m) => !m.isLoading));
+    streamingRef.current = null;
+    setStreaming(null);
+    setSending(false);
+    useSessions.getState().setWorking(id, false);
+  }, [id]);
+
+  // ---- 权限审批 ----
+
+  async function replyPermission(response: 'once' | 'always' | 'reject') {
+    const session = useSessions.getState().sessions.find((x) => x.id === id);
+    const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
+    if (!permission || !be || !session?.remoteSessionId) return;
+    const req = permission;
+    setPermission(null);
+    try {
+      await opencodeApi.replyPermission(be, session.directory, session.remoteSessionId, req.requestId, response);
+    } catch {
+      window.alert('审批回复失败');
+    }
+  }
+
+  // ---- 渲染 ----
+
+  if (!meta || !backend) {
+    return (
+      <div className="flex h-full flex-col bg-page">
+        <TopBar title="会话不存在" />
+        <div className="flex flex-1 items-center justify-center text-sm text-secondary">
+          该会话已被删除，<button className="text-accent" onClick={() => navigate('/')}>返回列表</button>
+        </div>
+      </div>
+    );
+  }
+
+  const streamingDisplay: DisplayMessage | null = streaming
+    ? {
+        id: streaming.messageId || 'streaming',
+        role: 'assistant',
+        timestamp: Date.now(),
+        isLoading: streaming.content.length === 0,
+        streamText: streaming.content.length > 0 ? streaming.content : undefined,
+      }
+    : null;
+
+  const shown = streamingDisplay ? [...messages, streamingDisplay] : messages;
+
+  return (
+    <div className="flex h-full flex-col bg-subtle">
+      <TopBar
+        title={meta.title}
+        subtitle={`${meta.directory}${sseConnected ? '' : ' · 未连接事件流'}`}
+        right={
+          <button onClick={() => navigate(`/sessions/${id}/edit`)} className="px-1 text-lg text-secondary" aria-label="会话设置">
+            ⋯
+          </button>
+        }
+      />
+
+      <div
+        ref={scrollRef}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+        }}
+      >
+        <div ref={topSentinelRef} className="flex h-8 items-center justify-center text-[11px] text-muted">
+          {historyCursor && (loadingOlder ? '加载更早消息…' : '上滑加载更早消息')}
+        </div>
+        <div className="flex flex-col gap-1 pb-3 pt-1">
+          {shown.map((m) => <MessageView key={m.id} message={m} />)}
+        </div>
+      </div>
+
+      {/* 权限审批弹层 */}
+      <Sheet open={!!permission} title="权限请求" onClose={() => setPermission(null)}>
+        <div className="px-5 pb-5">
+          <p className="text-sm">权限类型：<span className="font-medium">{permission?.permission}</span></p>
+          <p className="mt-1.5 text-[13px] text-secondary">
+            操作：{permission?.patterns.join(', ') || '—'}
+          </p>
+          <div className="mt-4 flex gap-2">
+            <button onClick={() => void replyPermission('once')} className="flex-1 rounded-lg border border-line py-2.5 text-sm">
+              仅本次
+            </button>
+            <button onClick={() => void replyPermission('always')} className="flex-1 rounded-lg bg-accent py-2.5 text-sm font-medium text-white">
+              始终允许
+            </button>
+            <button onClick={() => void replyPermission('reject')} className="flex-1 rounded-lg bg-unread py-2.5 text-sm font-medium text-white">
+              拒绝
+            </button>
+          </div>
+        </div>
+      </Sheet>
+
+      {/* 输入区 */}
+      <div className="pb-safe border-t border-line bg-surface p-2.5">
+        <div className="flex items-end gap-2">
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => onInputChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            rows={1}
+            placeholder="发送指令…"
+            className="max-h-32 min-h-[42px] flex-1 resize-none rounded-3xl border border-line bg-page px-4 py-2.5 text-[15px] outline-none focus:border-accent"
+          />
+          <button
+            onClick={() => (sending ? void handleStop() : void handleSend())}
+            disabled={!sending && !input.trim()}
+            className="h-[42px] shrink-0 rounded-full bg-accent px-5 text-sm font-medium text-white disabled:opacity-40"
+          >
+            {sending ? '停止' : '发送'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

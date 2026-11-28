@@ -1,0 +1,121 @@
+# OpenCode 后端 API 契约（PWA 客户端开发依据）
+
+> ⚠️ **2026-11 协议大版本**：上游 opencode 完成仓库重构（`packages/opencode` 拆分为
+> `cli`/`core`/`server`/`protocol`/`schema` 等），HTTP 协议升级为 **v2**：
+> 全部端点迁至 **`/api/` 前缀**，服务器改由 **`opencode serve`** 启动（`opencode web` 已删除），
+> 且**鉴权强制**。本地参考源码：`references/opencode/`（dev 分支）。
+>
+> PWA 采用**双协议适配**（`src/api/protocol.ts` + `clientV1.ts` + `clientV2.ts`）：
+> 按后端 URL 运行时探测，旧部署不受影响。本文档以 v2 为主契约，v1 列于附录 A。
+
+## 协议探测（`src/api/protocol.ts`）
+
+1. `GET /api/info` → 200 / 401 / 403 / **503（启动中）** 任意响应 ⇒ **v2**（404 除外）
+2. 404 或无响应 → `GET /global/health` → 非 404 ⇒ **v1**
+3. 两者皆网络错误 ⇒ 后端不可达
+结果按 URL 缓存（`detectionCache`）。后端表单「测试连通」会展示探测结果。
+
+## 一、启动与鉴权（v2）
+
+- 启动：`opencode serve [--hostname H] [--port P] [--cors ORIGIN]`；`--port` 缺省从 4096 起自动递增。
+  API 与 Web UI **同端口**（非 `/api/*` 路径返回 SPA）。
+- 鉴权：HTTP Basic，**用户名固定 `opencode`**；密码来自 `OPENCODE_PASSWORD` / `OPENCODE_SERVER_PASSWORD`，
+  **未设置时服务端随机生成并打印 `server password <pw>`** —— 即 v2 永远要求鉴权，未带凭据一律 401。
+- CORS：默认仅允许 localhost/127.0.0.1 等本地来源；PWA 从其它源访问时必须
+  `opencode serve --cors https://<pwa-origin>`。
+- 新增 pairing 会话 cookie（`opencode_session_<port>`），浏览器场景可选，PWA 不依赖。
+
+## 二、通用约定（v2）
+
+- **响应信封**：单资源 `{data}`；带位置列表 `{location: {directory}, data}`；分页列表 `{data, cursor: {previous?, next?}}`。
+  **不再有裸数组**。
+- **错误体**：`{_tag, message, ...}`（Effect TaggedError），HTTP 状态码语义化（401/400/404/409 SessionBusy/503）。
+- **位置传参**：query 用 deepObject `location[directory]=<path>`；POST body 用 `location: {directory}`；
+  **会话级路由不需要**（中间件按会话自身 location 解析）。
+- **变更类端点返回 204**（DELETE /api/session/:id 等），不要解析 JSON。
+- 超时：普通 10s；wait/prompt 等长操作 60s+；SSE 无超时。
+
+## 三、端点清单（v2）
+
+| 方法 | 路径 | 用途 | 备注 |
+|---|---|---|---|
+| GET | `/api/info` | 连通/握手 | `{version, pid, hostname?, urls, paths}`；启动期 503+retry-after |
+| GET | `/api/session` | 列会话 | query: limit(默认50)/order/search/cursor；`directory` 现为**过滤器**非位置 |
+| GET | `/api/model` | 模型列表 | `{location, data: Model.Info[]}`；`Model.Info` 含 `id`/`modelID`/`providerID` |
+| GET | `/api/model/default` | 默认模型 | `{location, data: Model.Info \| null}` |
+| POST | `/api/session` | 建会话 | body `{title?, model?, location: {directory}, permissions?...}` → `{data}` |
+| POST | `/api/session/:id/model` | 改会话模型 | body `{model: {providerID, id}}` → **204** |
+| PATCH | `/api/session/:id` | 改会话 | |
+| DELETE | `/api/session/:id` | 删会话 | → 204 |
+| GET | `/api/session/:id/message` | 消息（分页） | query limit(1–200 默认50)/order(默认desc)/cursor；**cursor 与 order 不可同传**；恒为 `{data, cursor}` |
+| POST | `/api/session/:id/prompt` | **发送（非阻塞）** | body `{text, files?, agents?, skills?, delivery?}`；**无 model 字段**（模型在会话级）；返回入队回执 |
+| POST | `/api/experimental/session/:id/wait` | **等待本轮结束** | 阻塞至空闲（空闲时立即返回）；与 prompt 配对使用 |
+| POST | `/api/session/:id/interrupt` | 中断 | 可选 `?resume=`；`{interrupted}` |
+| GET | `/api/session/:id/permission` | 待审批列表 | `{data: Permission.Request[]}`；`Request = {id("per…"), sessionID, action, resources[], message?}` |
+| POST | `/api/session/:id/permission/:requestID/reply` | 审批 | body `{decision: 'once'\|'always'\|'reject', message?}` → 204 |
+| GET | `/api/event` | SSE | 见下节；可选 `types=` 过滤 |
+| GET | `/api/fs/find` | 模糊搜索 | query `location[directory]=`、`query`、`type`(file\|directory)、`limit` → `{location, data:[{path,type}]}`，**path 相对 location** |
+| GET | `/api/fs/list` | 列目录 | query `location[directory]=`、`path?`（相对或绝对）→ `{location, data:[{path,type}]}` |
+| GET | `/api/fs/read/<path>` | 读文件 | **原始字节**（ETag/Range），非 JSON |
+| GET | `/openapi.json` | 机器可读契约 | 服务端实时提供，可用于校验客户端 |
+
+**发送一条消息的完整流程（v2）**：
+`POST /api/session/:id/prompt {text}` → `POST /api/experimental/session/:id/wait`（长超时）
+→ `GET /api/session/:id/message`（重拉）→ 按 id 差量合并展示。
+SSE `session.text.delta` 负责过程中的渐进渲染。
+
+**模型引用**：payload 中 `Model.Ref = {providerID, id}`（旧 `modelID` 改名 `id`）。
+应用层保存的 `provider/model` 字符串与 `Model.Ref.parse` 格式一致。
+
+## 四、SSE（`GET /api/event`）
+
+帧格式：`data: {json}\n\n`（无 event: 行）；**心跳是 SSE 注释 `: heartbeat`（15s），不是事件**。
+所有事件信封：`{id, created, type, data: {...}, location?, durable?}`；流是易失的，慢消费者会被断开（需重连）。
+
+| type | data 关键字段 | 归一化后（AppSseEvent） |
+|---|---|---|
+| `server.connected` | `{stream}` | connected |
+| `session.status` | `{sessionID, status:{type:'idle'\|'busy'\|'retry',...}}` | status(working) / idle |
+| `session.idle`（已废弃，仍在发） | `{sessionID}` | idle |
+| `session.text.delta` | `{sessionID, assistantMessageID, ordinal, delta}` | delta |
+| `session.reasoning.delta` / `session.tool.input.delta` | … | v1 暂不消费 |
+| `permission.asked` | `{sessionID, action, resources, ...}` **无 id** | permission（页面随后拉待审批列表取 ID） |
+| `permission.replied` | `{sessionID, requestID, reply}` | — |
+
+## 五、账户服务器 API（Bearer JWT，7 天有效）
+
+未变：`POST /api/auth/login`（form-urlencoded）/`register`/`GET /api/auth/me`/`POST /api/auth/redeem`/
+`GET|PUT /api/sync`（PUT 客户端权威全量替换；GET 拉 取 merge-add-only）。
+默认服务器 `https://ocodecontroller.liyulingyue.com`。国内镜像为 http://，HTTPS PWA 下不可用（Mixed Content）。
+
+---
+
+## 附录 A：v1 协议（旧版 opencode，`opencode web --port` 启动）
+
+Basic Auth 可选（用户名缺省 `opencode`）；目录经 `?directory=`（encodeURIComponent）传递；
+列表可能返回裸数组或 `{items, cursor}`；发送为阻塞 POST，完成后返回完整 assistant 消息。
+
+| 方法 | 路径 | 备注 |
+|---|---|---|
+| GET | `/global/health` | 连通测试 |
+| GET | `/experimental/session` | 列会话 |
+| GET | `/provider` | `{all, default, connected}`，按 connected 过滤 |
+| POST/DELETE | `/session?directory=` | 建删会话 |
+| GET/POST | `/session/{id}/message?directory=&limit&order&cursor` | 历史/阻塞发送（body `{parts:[{type:'text',text}], model:{providerID,modelID}}`） |
+| POST | `/session/{id}/abort?directory=` | 停止 |
+| POST | `/session/{id}/permissions/{requestID}?directory=` | body `{response: decision}`（注意 v2 改叫 decision） |
+| GET | `/event?directory=` | 事件：`server.heartbeat` 是事件、`text.delta`（`messageID` 字段）、`message.part.delta`、`permission.updated`（**带 id**） |
+| GET | `/find/file?query=&type=directory` / `/file?path=` | 目录补全 |
+
+v1 分页 cursor：base64url(`{id,time,order,direction}`)，`+→-`、`/→_`、去 `=`。
+
+## 反面清单（legacy 踩过的坑 + 本轮新坑，禁止复刻）
+
+1. ❌ 手写 base64 循环 —— 用 TextEncoder + btoa（`util.ts`）。
+2. ❌ 全局单槽 pendingMessage —— 换会话误 abort 上一会话。
+3. ❌ 所有会话消息存一个 JSON blob —— IndexedDB 按 sessionId 分存。
+4. ❌ `Date.now()` 当 ID —— `crypto.randomUUID()`。
+5. ❌ 写死协议路径 —— 两代协议并存，必须经适配层。
+6. ⚠️ v2 下别把 `cursor` 和 `order` 一起传（服务端拒绝）。
+7. ⚠️ v2 审批 body 键是 `decision` 不是 `response`；事件里没有请求 ID。
+8. ⚠️ 明文存储 token —— localStorage 是 PWA 现实约束，文档标注风险即可。
