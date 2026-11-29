@@ -1,6 +1,5 @@
 import { BrowserRouter, Route, Routes } from 'react-router';
-import { NavLink } from 'react-router';
-import type { ReactNode } from 'react';
+import AppShell from './components/AppShell';
 import SessionsPage from './pages/SessionsPage';
 import SessionFormPage from './pages/SessionFormPage';
 import ChatPage from './pages/ChatPage';
@@ -9,49 +8,21 @@ import BackendFormPage from './pages/BackendFormPage';
 import AccountPage from './pages/AccountPage';
 import SettingsPage from './pages/SettingsPage';
 
-const tabs = [
-  { to: '/', label: '会话' },
-  { to: '/backends', label: '后端' },
-  { to: '/account', label: '我的' },
-];
-
-/** 底部 Tab 布局（三个主页面共用） */
-function TabLayout({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-full flex-col bg-page text-primary">
-      <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</main>
-      <nav className="pb-safe flex shrink-0 border-t border-line bg-surface">
-        {tabs.map((tab) => (
-          <NavLink
-            key={tab.to}
-            to={tab.to}
-            end={tab.to === '/'}
-            className={({ isActive }) =>
-              `flex-1 py-2.5 text-center text-sm ${isActive ? 'font-semibold text-accent' : 'text-secondary'}`
-            }
-          >
-            {tab.label}
-          </NavLink>
-        ))}
-      </nav>
-    </div>
-  );
-}
-
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<TabLayout><SessionsPage /></TabLayout>} />
-        <Route path="/backends" element={<TabLayout><BackendsPage /></TabLayout>} />
-        <Route path="/account" element={<TabLayout><AccountPage /></TabLayout>} />
+        <Route path="/" element={<AppShell><SessionsPage /></AppShell>} />
+        <Route path="/backends" element={<AppShell><BackendsPage /></AppShell>} />
+        <Route path="/account" element={<AppShell><AccountPage /></AppShell>} />
 
-        <Route path="/sessions/new" element={<SessionFormPage />} />
-        <Route path="/sessions/:id/edit" element={<SessionFormPage />} />
-        <Route path="/chat/:id" element={<ChatPage />} />
-        <Route path="/backends/new" element={<BackendFormPage />} />
-        <Route path="/backends/:id/edit" element={<BackendFormPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
+        {/* 详情页：手机端不显示底部 Tab，宽屏仍显示左侧导航 */}
+        <Route path="/sessions/new" element={<AppShell showBottomNav={false}><SessionFormPage /></AppShell>} />
+        <Route path="/sessions/:id/edit" element={<AppShell showBottomNav={false}><SessionFormPage /></AppShell>} />
+        <Route path="/chat/:id" element={<AppShell showBottomNav={false} desktopWidth="md:max-w-[760px] lg:max-w-[960px]"><ChatPage /></AppShell>} />
+        <Route path="/backends/new" element={<AppShell showBottomNav={false}><BackendFormPage /></AppShell>} />
+        <Route path="/backends/:id/edit" element={<AppShell showBottomNav={false}><BackendFormPage /></AppShell>} />
+        <Route path="/settings" element={<AppShell showBottomNav={false}><SettingsPage /></AppShell>} />
       </Routes>
     </BrowserRouter>
   );
