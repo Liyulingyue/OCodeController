@@ -490,10 +490,9 @@ export default function ChatPage() {
         <div ref={topSentinelRef} className="flex h-8 items-center justify-center text-[11px] text-muted">
           {historyCursor && (loadingOlder ? '加载更早消息…' : '上滑加载更早消息')}
         </div>
-        <div className="flex flex-col gap-1 pb-3 pt-1">
+        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-1 pb-3 pt-1">
           {shown.map((m) => <MessageView key={m.id} message={m} />)}
-        </div>
-      </div>
+        </div>      </div>
 
       {/* 权限审批弹层 */}
       <Sheet open={!!permission} title="权限请求" onClose={() => setPermission(null)}>
@@ -518,7 +517,7 @@ export default function ChatPage() {
 
       {/* 输入区 */}
       <div className="pb-safe border-t border-line bg-surface p-2.5">
-        <div className="flex items-end gap-2">
+        <div className="mx-auto flex w-full max-w-[760px] items-end gap-2">
           <textarea
             ref={inputRef}
             value={input}
