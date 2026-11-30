@@ -19,7 +19,16 @@ export interface HealthResult {
 export interface MessagePage {
   messages: OpenCodeMessage[];
   cursor: { previous?: string; next?: string };
+  /** 加载"更早历史"应使用的 cursor（已按协议差异归一化，页面直接用即可） */
+  olderCursor: string;
 }
+
+/**
+ * 取"加载更早历史"用的 cursor。
+ * 两代协议方向相反：v1 服务端用 previous 指向更旧；v2 的 direction 相对 order 定义
+ * （order=desc 时 previous 指向更新方向、next 才指向更旧）。
+ */
+export type OlderCursorPicker = (cursor: { previous?: string; next?: string }) => string;
 
 export interface DirectoryEntry {
   /** 展示用完整路径（适配器负责拼接 location 前缀） */
@@ -29,6 +38,8 @@ export interface DirectoryEntry {
 
 export interface ProtocolClient {
   readonly protocol: ProtocolVersion;
+  /** 该协议下"更早历史"对应的 cursor 取法 */
+  readonly olderCursor: OlderCursorPicker;
   health(backend: BackendRef): Promise<HealthResult>;
   listSessions(backend: BackendRef): Promise<OpenCodeSession[]>;
   listModels(backend: BackendRef, directory: string): Promise<OpenCodeProviderModel[]>;

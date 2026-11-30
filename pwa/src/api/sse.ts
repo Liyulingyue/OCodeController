@@ -10,6 +10,8 @@ import { authHeaders, baseUrl } from './util';
 
 export type AppSseEvent =
   | { kind: 'connected' }
+  /** 断线重连完成：服务端流为易失流，断线期间的事件会丢失，需用权威消息补齐 */
+  | { kind: 'resync' }
   /** 增量文本：channel=text 为正文，reasoning 为思考过程 */
   | { kind: 'delta'; messageId: string; delta: string; channel: 'text' | 'reasoning' }
   /** 流开始/结束（v2 的 text.started / reasoning.started 等） */
@@ -138,6 +140,7 @@ export async function connectEventStream(
       : `${baseUrl(backend.url)}/event?directory=${encodeURIComponent(directory)}`;
 
   (async () => {
+    let connectedBefore = false;
     while (!disposed) {
       try {
         handlers.onStatusChange?.(false);
@@ -148,6 +151,9 @@ export async function connectEventStream(
           async onopen(res) {
             if (!res.ok) throw new Error(`SSE 连接失败 (HTTP ${res.status})`);
             handlers.onStatusChange?.(true);
+            // 重连成功：断线期间的事件已丢失，通知调用方用权威消息补齐
+            if (connectedBefore) handlers.onEvent({ kind: 'resync' });
+            connectedBefore = true;
           },
           onmessage(msg) {
             if (!msg.data) return;
@@ -165,8 +171,10 @@ export async function connectEventStream(
         });
       } catch {
         if (disposed) break;
-        await new Promise((r) => setTimeout(r, RECONNECT_DELAY_MS));
       }
+      // 无论异常结束还是服务端主动关闭，都延迟后再连，避免热循环
+      if (disposed) break;
+      await new Promise((r) => setTimeout(r, RECONNECT_DELAY_MS));
     }
   })();
 

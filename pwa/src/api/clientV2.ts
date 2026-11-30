@@ -178,6 +178,10 @@ export function normalizeV2Message(m: V2Message): OpenCodeMessage | null {
           state: toolStateToV1(c.state, c.name),
         };
       });
+      // 无任何内容（空回复/空工具）→ 不渲染，避免空气泡
+      if (parts.length === 0) return null;
+      const hasRenderable = parts.some((p) => p.type !== 'text' || (p.text ?? '').trim().length > 0);
+      if (!hasRenderable && !m.error) return null;
       return {
         info: {
           ...base,
@@ -217,6 +221,8 @@ export function normalizeV2Message(m: V2Message): OpenCodeMessage | null {
 
 export const clientV2: ProtocolClient = {
   protocol: 'v2',
+  /** v2：direction 相对 order 定义，order=desc 时 next 才指向更旧 */
+  olderCursor: (cursor) => cursor.next ?? '',
 
   async health(backend): Promise<HealthResult> {
     let res: Response;
@@ -299,9 +305,12 @@ export const clientV2: ProtocolClient = {
     const qs = new URLSearchParams(params).toString();
     const res = await v2Fetch(backend, `/api/session/${encodeURIComponent(sessionId)}/message${qs ? '?' + qs : ''}`);
     const page = (await res.json()) as V2Page<V2Message[]>;
+    const cursor = page.cursor ?? {};
     return {
       messages: (page.data ?? []).map(normalizeV2Message).filter((m): m is OpenCodeMessage => m !== null),
-      cursor: page.cursor ?? {},
+      cursor,
+      // v2：direction 相对 order 定义，order=desc 时 next 才指向更旧
+      olderCursor: cursor.next ?? '',
     };
   },
 

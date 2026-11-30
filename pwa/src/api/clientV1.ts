@@ -59,6 +59,8 @@ function withDir(path: string, directory: string, params: Record<string, string>
 
 export const clientV1: ProtocolClient = {
   protocol: 'v1',
+  /** v1 服务端：previous 指向更早的消息 */
+  olderCursor: (cursor) => cursor.previous ?? '',
 
   async health(backend: BackendRef): Promise<HealthResult> {
     await v1Fetch(backend, '/global/health', {}, 5000);
@@ -114,9 +116,11 @@ export const clientV1: ProtocolClient = {
     if (opts.cursor) params['cursor'] = encodeURIComponent(opts.cursor);
     const res = await v1Fetch(backend, withDir(`/session/${encodeURIComponent(sessionId)}/message`, directory, params));
     const raw: unknown = await res.json();
-    if (Array.isArray(raw)) return { messages: raw, cursor: {} };
+    if (Array.isArray(raw)) return { messages: raw, cursor: {}, olderCursor: '' };
     const page = raw as { items?: OpenCodeMessage[]; cursor?: MessagePage['cursor'] };
-    return { messages: page.items ?? [], cursor: page.cursor ?? {} };
+    const cursor = page.cursor ?? {};
+    // v1：previous 指向更早
+    return { messages: page.items ?? [], cursor, olderCursor: cursor.previous ?? '' };
   },
 
   async sendPrompt(backend, directory, sessionId, text, model, _knownIds, signal): Promise<OpenCodeMessage[]> {

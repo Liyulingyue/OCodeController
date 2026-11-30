@@ -93,9 +93,10 @@ export default function ChatPage() {
   const finalizeStreaming = useCallback(() => {
     const cur = streamingRef.current;
     if (!cur || (!cur.content && !cur.reasoning)) return;
+    // 发送流程进行中：保留气泡，等权威消息到达时整体替换（避免中间空档闪烁）
+    if (abortRef.current) return;
     streamingRef.current = null;
     setStreaming(null);
-    if (abortRef.current) return; // 发送流程进行中：POST 响应是权威，不固化
     setMessages((prev) =>
       prev.map((m) =>
         m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined
@@ -141,12 +142,39 @@ export default function ChatPage() {
     setMessages((prev) => prev.filter((m) => m.id !== id));
   }, []);
 
+  /** SSE 断线重连后，用服务端权威消息补齐断线期间丢失的增量 */
+  const resyncMessages = useCallback(async () => {
+    const session = useSessions.getState().sessions.find((x) => x.id === id);
+    const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
+    if (!be || !session?.remoteSessionId) return;
+    try {
+      const page = await opencodeApi.getMessages(be, session.directory, session.remoteSessionId, {
+        limit: 20,
+        order: 'desc',
+      });
+      setMessages((prev) => {
+        const byId = new Map(prev.map((m) => [m.id, m]));
+        for (const m of page.messages) {
+          const d = toDisplay(m);
+          const existing = byId.get(d.id);
+          byId.set(d.id, existing ? { ...existing, ...d } : d);
+        }
+        return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
+      });
+    } catch (e) {
+      console.warn('[chat] 重连补齐失败:', e);
+    }
+  }, [id]);
+
   const handleSseEvent = useCallback(
     (event: AppSseEvent) => {
       const session = useSessions.getState().sessions.find((x) => x.id === id);
       if (!session?.remoteSessionId) return;
 
       switch (event.kind) {
+        case 'resync':
+          void resyncMessages();
+          break;
         case 'status':
           useSessions.getState().setWorking(id, event.working);
           if (!event.working) finalizeStreaming();
@@ -205,7 +233,7 @@ export default function ChatPage() {
           break;
       }
     },
-    [id, finalizeStreaming, receivePermission],
+    [id, finalizeStreaming, receivePermission, resyncMessages],
   );
 
   useEffect(() => {
@@ -272,8 +300,9 @@ export default function ChatPage() {
           const page = await opencodeApi.getMessages(backend, directory, sessionKey(), { limit: 20, order: 'desc' });
           const asc = [...page.messages].reverse();
           setMessages(asc.map(toDisplay));
-          setHistoryCursor(page.cursor.previous ?? '');
-          historyCursorRef.current = page.cursor.previous ?? '';
+          // olderCursor 已按协议差异归一化（v1=previous / v2=next）
+          setHistoryCursor(page.olderCursor);
+          historyCursorRef.current = page.olderCursor;
         } else {
           const page = await opencodeApi.getMessages(backend, directory, sessionKey());
           setMessages(page.messages.map(toDisplay));
@@ -286,7 +315,8 @@ export default function ChatPage() {
 
     return () => {
       mountedRef.current = false;
-      abortRef.current?.abort();
+      // 注意：这里不中止发送请求。服务端会继续生成，完成后由 sendPrompt 拉取权威消息，
+      // 并给会话累加未读数（切页不再丢回复）。只有用户点"停止"才真正 abort。
       clearTimeout(draftTimerRef.current);
       // 卸载时把未保存的草稿落盘
       const text = inputRef.current?.value ?? '';
@@ -321,8 +351,14 @@ export default function ChatPage() {
         const seen = new Set(prev.map((m) => m.id));
         return [...asc.map(toDisplay).filter((m) => !seen.has(m.id)), ...prev];
       });
-      historyCursorRef.current = page.cursor.previous ?? '';
-      setHistoryCursor(page.cursor.previous ?? '');
+      // 服务端在末尾仍会返回 cursor，因此以"本页为空"作为到底判据
+      if (page.messages.length === 0) {
+        historyCursorRef.current = '';
+        setHistoryCursor('');
+      } else {
+        historyCursorRef.current = page.olderCursor;
+        setHistoryCursor(page.olderCursor);
+      }
       // 保持视口位置：顶部插入了新内容，把 scrollTop 向下补偿高度差
       requestAnimationFrame(() => {
         if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
@@ -458,7 +494,8 @@ export default function ChatPage() {
     } catch (e) {
       await appendMessages(rid, [raw]).catch(() => {});
       if (!isMounted()) return;
-      const aborted = e instanceof DOMException && e.name === 'AbortError';
+      // AbortError 的类型在不同浏览器下可能是 DOMException 或普通 Error，按 name 判定更稳
+      const aborted = Boolean(e && typeof e === 'object' && (e as { name?: string }).name === 'AbortError');
       setMessages((prev) => {
         const cleaned = prev.filter((m) => m.id !== loadingId);
         if (aborted) return cleaned;
@@ -470,6 +507,10 @@ export default function ChatPage() {
         }];
       });
       if (aborted) {
+        streamingRef.current = null;
+        setStreaming(null);
+      } else {
+        // 出错时同样收起流式气泡，避免残留半截内容
         streamingRef.current = null;
         setStreaming(null);
       }
@@ -561,7 +602,13 @@ export default function ChatPage() {
         }}
       >
         <div ref={topSentinelRef} className="flex h-8 items-center justify-center text-[11px] text-muted">
-          {historyCursor && (loadingOlder ? '加载更早消息…' : '上滑加载更早消息')}
+          {historyCursor
+            ? loadingOlder
+              ? '加载更早消息…'
+              : '上滑加载更早消息'
+            : shown.length > 0
+              ? '没有更多消息'
+              : ''}
         </div>
         <div className="mx-auto flex w-full max-w-[760px] flex-col gap-1 pb-3 pt-1">
           {shown.map((m) => <MessageView key={m.id} message={m} />)}

@@ -64,8 +64,28 @@
 → `GET /api/session/:id/message`（重拉）→ 按 id 差量合并展示。
 SSE `session.text.delta` 负责过程中的渐进渲染。
 
+> ⚠️ **远程会话必须在发送前就存在**：SSE 只能针对已存在的会话订阅。若等到首次发送时才创建会话，
+> 订阅会晚于生成开始，**流式增量全部丢失**（只剩阻塞等待）。PWA 的做法是进入聊天页即创建远程会话。
+
 **模型引用**：payload 中 `Model.Ref = {providerID, id}`（旧 `modelID` 改名 `id`）。
 应用层保存的 `provider/model` 字符串与 `Model.Ref.parse` 格式一致。
+
+### ⚠️ 分页 cursor 的方向语义（易踩坑）
+
+cursor 是 base64url 的 `{id, order, direction}`，`direction` 相对 **`order`** 解释：
+
+| 首页 order | `cursor.next` 指向 | `cursor.previous` 指向 |
+|---|---|---|
+| `asc`（最老在前） | 更**新** | 更**旧** |
+| `desc`（最新在前） | 更**旧** | 更**更新** |
+
+- 要"加载更早的历史"：用 **desc 首页 + 跟 `cursor.next`**。
+- **cursor 与 order 不可同传**（服务端返回 400 `InvalidCursorError`），跟 cursor 时不要再带 order。
+- 服务端**在末尾仍会返回一个 cursor**（跟它会得到空数组），因此"是否到底"要靠**返回页是否为空**判断，
+  不能只看 cursor 是否存在。
+
+> v1 协议方向相反（`previous` 指向更旧），故客户端在适配层归一化为 `MessagePage.olderCursor`，
+> 页面层不感知差异（见 `src/api/clientV1.ts` / `clientV2.ts`）。
 
 ## 四、SSE（`GET /api/event`）
 
@@ -77,10 +97,25 @@ SSE `session.text.delta` 负责过程中的渐进渲染。
 | `server.connected` | `{stream}` | connected |
 | `session.status` | `{sessionID, status:{type:'idle'\|'busy'\|'retry',...}}` | status(working) / idle |
 | `session.idle`（已废弃，仍在发） | `{sessionID}` | idle |
-| `session.text.delta` | `{sessionID, assistantMessageID, ordinal, delta}` | delta |
-| `session.reasoning.delta` / `session.tool.input.delta` | … | v1 暂不消费 |
+| `session.execution.started` | `{sessionID}` | status(working=true) |
+| `session.execution.succeeded` / `.failed` / `.interrupted` | `{sessionID}` | status(working=false) |
+| `session.retry.scheduled` | `{sessionID}` | status(working=true) |
+| `session.text.started` / `.ended` | `{sessionID, assistantMessageID}` | stream-start / stream-end |
+| `session.text.delta` | `{sessionID, assistantMessageID, ordinal, delta}` | delta(channel=text) |
+| `session.reasoning.started` / `.ended` | `{sessionID, assistantMessageID}` | stream-start / stream-end (reasoning) |
+| `session.reasoning.delta` | `{sessionID, assistantMessageID, ordinal, delta}` | delta(channel=reasoning) |
+| `session.tool.input.delta` / `session.tool.progress` | `{sessionID, ...}` | v1 暂不消费 |
 | `permission.asked` | `{sessionID, action, resources, ...}` **无 id** | permission（页面随后拉待审批列表取 ID） |
 | `permission.replied` | `{sessionID, requestID, reply}` | — |
+
+> 💡 **实测结论（对真实 v2.4.3 服务端）**：
+> - **耗时主要在思考阶段**（`session.reasoning.delta`），正文往往只有一两个 delta。
+>   不处理 reasoning 流 → 表现为十几秒"思考中…"后文字突然出现（这正是 legacy 的"卡住"观感）。
+> - `session.status` **并非总会触发**；`session.execution.*` 才是可靠的工作状态信号。
+> - 事件流**跨所有 location** 下发，不按目录过滤（无需传 location 参数）。
+> - 服务端会返回**无内容的 assistant 消息**（如仅含空文本），渲染层需过滤以免出现空气泡。
+> - 流是**易失的**：慢消费者会被断开，且**断线期间的事件会丢失**。重连后需用权威消息补齐
+>   （客户端的 `resync` 事件）。
 
 ## 五、账户服务器 API（Bearer JWT，7 天有效）
 
@@ -118,4 +153,6 @@ v1 分页 cursor：base64url(`{id,time,order,direction}`)，`+→-`、`/→_`、
 5. ❌ 写死协议路径 —— 两代协议并存，必须经适配层。
 6. ⚠️ v2 下别把 `cursor` 和 `order` 一起传（服务端拒绝）。
 7. ⚠️ v2 审批 body 键是 `decision` 不是 `response`；事件里没有请求 ID。
-8. ⚠️ 明文存储 token —— localStorage 是 PWA 现实约束，文档标注风险即可。
+8. ⚠️ **v2 分页要用 `cursor.next` 加载更早**（direction 相对 order 定义），v1 用 `previous` —— 走适配层归一化。
+9. ⚠️ **SSE 订阅必须在远程会话创建之后**；会话不能等到首次发送才创建，否则丢流式增量。
+10. ⚠️ 明文存储 token —— localStorage 是 PWA 现实约束，文档标注风险即可。
