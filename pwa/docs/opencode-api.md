@@ -105,8 +105,8 @@ cursor 是 base64url 的 `{id, order, direction}`，`direction` 相对 **`order`
 | `session.reasoning.started` / `.ended` | `{sessionID, assistantMessageID}` | stream-start / stream-end (reasoning) |
 | `session.reasoning.delta` | `{sessionID, assistantMessageID, ordinal, delta}` | delta(channel=reasoning) |
 | `session.tool.input.delta` / `session.tool.progress` | `{sessionID, ...}` | v1 暂不消费 |
-| `permission.asked` | `{sessionID, action, resources, ...}` **无 id** | permission（页面随后拉待审批列表取 ID） |
-| `permission.replied` | `{sessionID, requestID, reply}` | — |
+| `permission.asked` | `{id, sessionID, action, resources[], save?}` | permission（事件已带 ID，可直接用） |
+| `permission.replied` | `{sessionID, requestID, reply}` | permission-replied（关闭本地审批面板） |
 
 > 💡 **实测结论（对真实 v2.4.3 服务端）**：
 > - **耗时主要在思考阶段**（`session.reasoning.delta`），正文往往只有一两个 delta。
@@ -116,6 +116,9 @@ cursor 是 base64url 的 `{id, order, direction}`，`direction` 相对 **`order`
 > - 服务端会返回**无内容的 assistant 消息**（如仅含空文本），渲染层需过滤以免出现空气泡。
 > - 流是**易失的**：慢消费者会被断开，且**断线期间的事件会丢失**。重连后需用权威消息补齐
 >   （客户端的 `resync` 事件）。
+> - ⚠️ `permission.asked` **实测携带 `id`/`action`/`resources`**（与上游 schema 描述的"事件不含 id"不符，
+>   以实测为准）→ 客户端可直接使用，无需再拉一次待审批列表；`permission.replied` 用于在
+>   **其它设备已回复**时关闭本地审批面板。
 
 ## 五、账户服务器 API（Bearer JWT，7 天有效）
 

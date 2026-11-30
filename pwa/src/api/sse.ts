@@ -19,8 +19,14 @@ export type AppSseEvent =
   | { kind: 'stream-end'; messageId: string; channel: 'text' | 'reasoning' }
   | { kind: 'status'; working: boolean }
   | { kind: 'idle' }
-  /** 权限审批请求；requestId 缺省（v2）时页面需拉取待审批列表获取 ID */
-  | { kind: 'permission'; requestId?: string; permission?: string; patterns?: string[] };
+  /**
+   * 权限审批请求。
+   * requestId 缺省时页面需拉取待审批列表获取 ID（v1 事件带 id，v2 实测也带 id，
+   * 但保留缺省分支以兼容旧版本）。
+   */
+  | { kind: 'permission'; requestId?: string; permission?: string; patterns?: string[] }
+  /** 审批已被回复（可能是其它设备回复的）→ 关闭本地审批面板 */
+  | { kind: 'permission-replied'; requestId?: string };
 
 export interface SseHandlers {
   onEvent: (event: AppSseEvent) => void;
@@ -63,6 +69,8 @@ function normalizeV1(raw: { type?: string; properties?: Record<string, unknown> 
         permission: (p['type'] as string) || '',
         patterns: Array.isArray(p['pattern']) ? (p['pattern'] as string[]) : [],
       };
+    case 'permission.replied':
+      return { kind: 'permission-replied', requestId: (p['requestID'] as string) || '' };
     default:
       return null;
   }
@@ -110,7 +118,15 @@ function normalizeV2(raw: { type?: string; data?: Record<string, unknown> }, exp
     case 'session.reasoning.ended':
       return { kind: 'stream-end', messageId, channel: 'reasoning' };
     case 'permission.asked':
-      return { kind: 'permission' }; // v2 事件不带请求 ID，页面拉待审批列表
+      // 实测 v2 事件携带 id/action/resources，可直接使用；缺 id 时页面回退到拉取列表
+      return {
+        kind: 'permission',
+        requestId: (d['id'] as string) || undefined,
+        permission: (d['action'] as string) || undefined,
+        patterns: Array.isArray(d['resources']) ? (d['resources'] as string[]) : [],
+      };
+    case 'permission.replied':
+      return { kind: 'permission-replied', requestId: (d['requestID'] as string) || undefined };
     default:
       return null;
   }

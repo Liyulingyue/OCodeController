@@ -113,11 +113,15 @@ export default function ChatPage() {
     );
   }, []);
 
-  /** 权限审批请求到达：v1 事件自带 ID；v2 事件不带 ID，需拉待审批列表 */
+  /** 权限审批请求到达：事件自带 ID 时直接用；缺 ID 时拉待审批列表获取 */
   const receivePermission = useCallback(
     (event: Extract<AppSseEvent, { kind: 'permission' }>) => {
       if (event.requestId) {
-        setPermission({ requestId: event.requestId, permission: event.permission || '', patterns: event.patterns || [] });
+        setPermission({
+          requestId: event.requestId,
+          permission: event.permission || '',
+          patterns: event.patterns || [],
+        });
         return;
       }
       const session = useSessions.getState().sessions.find((x) => x.id === id);
@@ -185,6 +189,14 @@ export default function ChatPage() {
           break;
         case 'permission':
           receivePermission(event);
+          break;
+        case 'permission-replied':
+          // 审批已回复（可能是其它设备回复的）→ 关闭本地审批面板
+          setPermission((cur) => {
+            if (!cur) return cur;
+            if (event.requestId && cur.requestId && event.requestId !== cur.requestId) return cur;
+            return null;
+          });
           break;
         case 'stream-start': {
           // 正文/思考流开始：若属于新消息，先固化旧流
