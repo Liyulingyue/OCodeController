@@ -11,6 +11,8 @@ export interface DisplayMessage {
   error?: string;
   /** 流式累积文本（SSE 渐进渲染；与 isLoading/error 互斥使用） */
   streamText?: string;
+  /** 流式累积的思考过程（v2 session.reasoning.delta），实时呈现以消除静默等待 */
+  streamReasoning?: string;
   /** 模型标识 provider/model（完整消息才有） */
   model?: string;
   /** 正常消息携带原始数据用于渲染 */

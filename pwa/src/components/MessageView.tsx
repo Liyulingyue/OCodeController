@@ -81,9 +81,21 @@ export default function MessageView({ message }: { message: DisplayMessage }) {
               <div className="rounded-2xl rounded-tl-sm border border-unread/30 bg-surface px-3 py-2 text-sm text-unread">
                 {message.error}
               </div>
-            ) : message.streamText !== undefined ? (
+            ) : message.streamText !== undefined || message.streamReasoning !== undefined ? (
               <div className="rounded-2xl rounded-tl-sm bg-surface px-3 py-2">
-                <MarkdownView content={message.streamText} enabled={enableMarkdown} />
+                {message.streamReasoning && (
+                  <div className="mb-1.5 w-full">
+                    <div className="rounded bg-line-light px-2 py-1 text-[11px] text-secondary">
+                      思考中…（实时）
+                    </div>
+                    <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap rounded bg-code-bg px-2.5 py-2 text-left text-xs text-secondary">
+                      {message.streamReasoning}
+                    </pre>
+                  </div>
+                )}
+                {message.streamText && (
+                  <MarkdownView content={message.streamText} enabled={enableMarkdown} />
+                )}
                 <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse bg-accent" />
               </div>
             ) : (

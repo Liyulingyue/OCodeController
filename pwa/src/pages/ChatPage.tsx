@@ -43,7 +43,7 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [streaming, setStreaming] = useState<{ messageId: string; content: string } | null>(null);
+  const [streaming, setStreaming] = useState<{ messageId: string; content: string; reasoning: string } | null>(null);
   const [historyCursor, setHistoryCursor] = useState('');
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [permission, setPermission] = useState<PendingPermission | null>(null);
@@ -58,7 +58,11 @@ export default function ChatPage() {
   const historyCursorRef = useRef('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
   /** 流式状态镜像：SSE 事件回调高频触发，业务判断走 ref，state 只负责渲染 */
-  const streamingRef = useRef<{ messageId: string; content: string } | null>(null);
+  const streamingRef = useRef<{ messageId: string; content: string; reasoning: string } | null>(null);
+  /** 当前发送批次的占位气泡 id：收到首个流式增量时据此移除占位（不依赖流状态残留） */
+  const pendingLoadingIdRef = useRef<string | null>(null);
+  /** 进入页面时创建远程会话的 promise：发送时复用，避免重复建会话 */
+  const creatingRef = useRef<Promise<string> | null>(null);
   const messagesRef = useRef<DisplayMessage[]>([]);
   /** 已同步到会话的模型（v2 会话级模型；变化时发 sendPrompt 前先 syncSessionModel） */
   const appliedModelRef = useRef<string | undefined>(undefined);
@@ -88,14 +92,21 @@ export default function ChatPage() {
   /** 把当前流式气泡固化为一条临时正文消息（权威内容以 POST 返回/下次拉取为准） */
   const finalizeStreaming = useCallback(() => {
     const cur = streamingRef.current;
-    if (!cur || !cur.content) return;
+    if (!cur || (!cur.content && !cur.reasoning)) return;
     streamingRef.current = null;
     setStreaming(null);
     if (abortRef.current) return; // 发送流程进行中：POST 响应是权威，不固化
     setMessages((prev) =>
       prev.map((m) =>
-        m.isLoading || m.streamText !== undefined
-          ? { ...m, id: cur.messageId || m.id, isLoading: false, streamText: cur.content, model: m.model }
+        m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined
+          ? {
+              ...m,
+              id: cur.messageId || m.id,
+              isLoading: false,
+              streamText: cur.content,
+              streamReasoning: cur.reasoning || undefined,
+              model: m.model,
+            }
           : m,
       ),
     );
@@ -122,6 +133,14 @@ export default function ChatPage() {
     [id],
   );
 
+  /** 流式开始时移除"思考中…"占位气泡，改由实时气泡接管 */
+  const dropPendingPlaceholder = useCallback(() => {
+    const id = pendingLoadingIdRef.current;
+    if (!id) return;
+    pendingLoadingIdRef.current = null;
+    setMessages((prev) => prev.filter((m) => m.id !== id));
+  }, []);
+
   const handleSseEvent = useCallback(
     (event: AppSseEvent) => {
       const session = useSessions.getState().sessions.find((x) => x.id === id);
@@ -130,6 +149,7 @@ export default function ChatPage() {
       switch (event.kind) {
         case 'status':
           useSessions.getState().setWorking(id, event.working);
+          if (!event.working) finalizeStreaming();
           break;
         case 'idle':
           useSessions.getState().setWorking(id, false);
@@ -138,17 +158,44 @@ export default function ChatPage() {
         case 'permission':
           receivePermission(event);
           break;
-        case 'delta': {
-          if (!event.delta) break;
+        case 'stream-start': {
+          // 正文/思考流开始：若属于新消息，先固化旧流
+          dropPendingPlaceholder();
           const cur = streamingRef.current;
           if (!cur) {
-            streamingRef.current = { messageId: event.messageId, content: event.delta };
+            streamingRef.current = { messageId: event.messageId, content: '', reasoning: '' };
+          } else if (cur.messageId && event.messageId && cur.messageId !== event.messageId) {
+            finalizeStreaming();
+            streamingRef.current = { messageId: event.messageId, content: '', reasoning: '' };
+          }
+          break;
+        }
+        case 'stream-end':
+          break;
+        case 'delta': {
+          if (!event.delta) break;
+          dropPendingPlaceholder();
+          const cur = streamingRef.current;
+          if (!cur) {
+            streamingRef.current = {
+              messageId: event.messageId,
+              content: event.channel === 'text' ? event.delta : '',
+              reasoning: event.channel === 'reasoning' ? event.delta : '',
+            };
           } else if (cur.messageId && event.messageId && cur.messageId !== event.messageId) {
             // 新的一条消息开始流式：先固化旧流，再开新流
             finalizeStreaming();
-            streamingRef.current = { messageId: event.messageId, content: event.delta };
+            streamingRef.current = {
+              messageId: event.messageId,
+              content: event.channel === 'text' ? event.delta : '',
+              reasoning: event.channel === 'reasoning' ? event.delta : '',
+            };
           } else {
-            streamingRef.current = { messageId: event.messageId || cur.messageId, content: cur.content + event.delta };
+            streamingRef.current = {
+              messageId: event.messageId || cur.messageId,
+              content: cur.content + (event.channel === 'text' ? event.delta : ''),
+              reasoning: cur.reasoning + (event.channel === 'reasoning' ? event.delta : ''),
+            };
           }
           const next = streamingRef.current;
           if (next) setStreaming({ ...next });
@@ -192,6 +239,22 @@ export default function ChatPage() {
     if (!meta || !backend) return;
     useSessions.getState().enter(id);
     appliedModelRef.current = meta.preferredModel || undefined;
+
+    // 尚无远程会话时立即创建：SSE 只能在会话存在后订阅，
+    // 若等到首次发送才创建，会错过生成过程的流式增量（只剩阻塞等待）。
+    if (!meta.remoteSessionId) {
+      creatingRef.current = opencodeApi
+        .createSession(backend, meta.directory, meta.title, meta.preferredModel)
+        .then((created) => {
+          useSessions.getState().update(id, { remoteSessionId: created.id });
+          appliedModelRef.current = meta.preferredModel || undefined;
+          return created.id;
+        })
+        .catch((e) => {
+          console.warn('[chat] 创建远程会话失败:', e);
+          return '';
+        });
+    }
 
     (async () => {
       // 1) 草稿
@@ -304,6 +367,11 @@ export default function ChatPage() {
     if (!text || !session || !be || sending) return;
 
     let rid = session.remoteSessionId ?? '';
+    if (!rid && creatingRef.current) {
+      // 复用进入页面时已在进行的创建流程，避免重复建会话
+      rid = await creatingRef.current;
+      creatingRef.current = null;
+    }
     if (!rid) {
       // 惰性创建远程会话（创建时携带偏好模型）
       try {
@@ -330,6 +398,10 @@ export default function ChatPage() {
     };
     const loadingId = localId('loading');
     const raw = userRawMessage(text);
+    // 重置上一轮流式状态，避免残留内容串入本次
+    streamingRef.current = null;
+    setStreaming(null);
+    pendingLoadingIdRef.current = loadingId;
     setMessages((prev) => [...prev, userMsg, { id: loadingId, role: 'assistant', timestamp: Date.now(), isLoading: true }]);
     setInput('');
     void saveDraft(id, '');
@@ -370,14 +442,14 @@ export default function ChatPage() {
       );
       setMessages((prev) => {
         let cleaned = prev.filter((m) => m.id !== loadingId);
-        const streamIdx = cleaned.findIndex((m) => m.isLoading || m.streamText !== undefined);
+        const streamIdx = cleaned.findIndex((m) => m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined);
         if (streamIdx >= 0) {
           cleaned = [...cleaned];
           if (displayNew.length > 0) {
             cleaned[streamIdx] = toDisplay(displayNew[0]);
             return [...cleaned, ...displayNew.slice(1).map(toDisplay)];
           }
-          return cleaned.filter((m) => !(m.isLoading || m.streamText !== undefined));
+          return cleaned.filter((m) => !(m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined));
         }
         return [...cleaned, ...displayNew.map(toDisplay)];
       });
@@ -460,8 +532,9 @@ export default function ChatPage() {
         id: streaming.messageId || 'streaming',
         role: 'assistant',
         timestamp: Date.now(),
-        isLoading: streaming.content.length === 0,
+        isLoading: streaming.content.length === 0 && streaming.reasoning.length === 0,
         streamText: streaming.content.length > 0 ? streaming.content : undefined,
+        streamReasoning: streaming.reasoning.length > 0 ? streaming.reasoning : undefined,
       }
     : null;
 

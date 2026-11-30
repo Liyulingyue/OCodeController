@@ -10,7 +10,11 @@ import { authHeaders, baseUrl } from './util';
 
 export type AppSseEvent =
   | { kind: 'connected' }
-  | { kind: 'delta'; messageId: string; delta: string }
+  /** 增量文本：channel=text 为正文，reasoning 为思考过程 */
+  | { kind: 'delta'; messageId: string; delta: string; channel: 'text' | 'reasoning' }
+  /** 流开始/结束（v2 的 text.started / reasoning.started 等） */
+  | { kind: 'stream-start'; messageId: string; channel: 'text' | 'reasoning' }
+  | { kind: 'stream-end'; messageId: string; channel: 'text' | 'reasoning' }
   | { kind: 'status'; working: boolean }
   | { kind: 'idle' }
   /** 权限审批请求；requestId 缺省（v2）时页面需拉取待审批列表获取 ID */
@@ -45,10 +49,10 @@ function normalizeV1(raw: { type?: string; properties?: Record<string, unknown> 
     case 'session.idle':
       return { kind: 'idle' };
     case 'text.delta':
-      return { kind: 'delta', messageId: (p['messageID'] as string) || '', delta: (p['delta'] as string) || '' };
+      return { kind: 'delta', messageId: (p['messageID'] as string) || '', delta: (p['delta'] as string) || '', channel: 'text' };
     case 'message.part.delta': {
       const part = p['part'] as { text?: string } | undefined;
-      return { kind: 'delta', messageId: (p['messageID'] as string) || '', delta: part?.text || '' };
+      return { kind: 'delta', messageId: (p['messageID'] as string) || '', delta: part?.text || '', channel: 'text' };
     }
     case 'permission.updated':
       return {
@@ -68,6 +72,7 @@ function normalizeV2(raw: { type?: string; data?: Record<string, unknown> }, exp
   const d = raw.data ?? {};
   const sid = d['sessionID'] as string | undefined;
   if (expected && sid && sid !== expected) return null;
+  const messageId = (d['assistantMessageID'] as string) || (d['messageID'] as string) || '';
   switch (raw.type) {
     case 'server.connected':
       return { kind: 'connected' };
@@ -77,14 +82,31 @@ function normalizeV2(raw: { type?: string; data?: Record<string, unknown> }, exp
       if (t === 'idle') return { kind: 'idle' };
       return { kind: 'status', working: t === 'busy' || t === 'retry' };
     }
-    case 'session.idle': // deprecated 但仍在发
+    case 'session.idle': // 已废弃，仍可能下发
       return { kind: 'idle' };
+    // 执行状态：v2 更可靠的"工作中"信号（session.status 未必触发）
+    case 'session.execution.started':
+      return { kind: 'status', working: true };
+    case 'session.execution.succeeded':
+    case 'session.execution.failed':
+    case 'session.execution.interrupted':
+      return { kind: 'status', working: false };
+    case 'session.retry.scheduled':
+      return { kind: 'status', working: true };
+    // 正文流
+    case 'session.text.started':
+      return { kind: 'stream-start', messageId, channel: 'text' };
     case 'session.text.delta':
-      return {
-        kind: 'delta',
-        messageId: (d['assistantMessageID'] as string) || '',
-        delta: (d['delta'] as string) || '',
-      };
+      return { kind: 'delta', messageId, delta: (d['delta'] as string) || '', channel: 'text' };
+    case 'session.text.ended':
+      return { kind: 'stream-end', messageId, channel: 'text' };
+    // 思考流：耗时主要在这里，实时呈现可消除"长时间无反馈"的静默感
+    case 'session.reasoning.started':
+      return { kind: 'stream-start', messageId, channel: 'reasoning' };
+    case 'session.reasoning.delta':
+      return { kind: 'delta', messageId, delta: (d['delta'] as string) || '', channel: 'reasoning' };
+    case 'session.reasoning.ended':
+      return { kind: 'stream-end', messageId, channel: 'reasoning' };
     case 'permission.asked':
       return { kind: 'permission' }; // v2 事件不带请求 ID，页面拉待审批列表
     default:
