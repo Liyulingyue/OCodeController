@@ -11,6 +11,17 @@ export class AccountApiError extends Error {
   }
 }
 
+/**
+ * Token 失效（401）的全局回调。
+ * 仅在"请求携带了 token 且返回 401"时触发——登录接口的 401（密码错误）不触发，
+ * 否则用户输错密码会被误踢出登录态。
+ */
+let unauthorizedHandler: (() => void) | null = null;
+
+export function onUnauthorized(handler: () => void): void {
+  unauthorizedHandler = handler;
+}
+
 async function accountFetch(
   baseUrl: string,
   path: string,
@@ -27,6 +38,10 @@ async function accountFetch(
       headers,
       signal: controller.signal,
     });
+    if (res.status === 401 && token) {
+      // token 无效或已过期 → 通知上层清除登录态
+      unauthorizedHandler?.();
+    }
     return res;
   } finally {
     clearTimeout(timer);

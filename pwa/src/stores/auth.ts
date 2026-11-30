@@ -1,19 +1,22 @@
 // 账户 store：登录态 + 用户信息（persist）
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { accountApi, DEFAULT_ACCOUNT_SERVER } from '../api/accountClient';
+import { accountApi, onUnauthorized, DEFAULT_ACCOUNT_SERVER } from '../api/accountClient';
 import type { AccountUser } from '../api/types';
 
 interface AuthState {
   token: string;
   serverUrl: string;
   user: AccountUser | null;
+  /** 上次因 token 失效被强制登出（用于界面提示） */
+  expired: boolean;
   login: (username: string, password: string) => Promise<void>;
   register: (username: string, password: string) => Promise<void>;
   refreshMe: () => Promise<void>;
   redeem: (code: string) => Promise<string>;
   logout: () => void;
   setServerUrl: (url: string) => void;
+  clearExpired: () => void;
 }
 
 export const useAuth = create<AuthState>()(
@@ -22,11 +25,12 @@ export const useAuth = create<AuthState>()(
       token: '',
       serverUrl: DEFAULT_ACCOUNT_SERVER,
       user: null,
+      expired: false,
 
       login: async (username, password) => {
         const { serverUrl } = get();
         const token = await accountApi.login(serverUrl, username, password);
-        set({ token });
+        set({ token, expired: false });
         const user = await accountApi.me(serverUrl, token);
         set({ user });
       },
@@ -42,8 +46,9 @@ export const useAuth = create<AuthState>()(
           const user = await accountApi.me(serverUrl, token);
           set({ user });
         } catch (e) {
+          // 401 已由 accountClient 的全局回调处理（清除登录态）
           if (e instanceof Error && 'status' in e && (e as { status?: number }).status === 401) {
-            set({ token: '', user: null });
+            set({ token: '', user: null, expired: true });
           }
         }
       },
@@ -56,10 +61,17 @@ export const useAuth = create<AuthState>()(
         return message;
       },
 
-      logout: () => set({ token: '', user: null }),
+      logout: () => set({ token: '', user: null, expired: false }),
 
-      setServerUrl: (url) => set({ serverUrl: url, token: '', user: null }),
+      setServerUrl: (url) => set({ serverUrl: url, token: '', user: null, expired: false }),
+
+      clearExpired: () => set({ expired: false }),
     }),
     { name: 'ocode-auth' },
   ),
 );
+
+// token 失效（401）→ 清除登录态并标记 expired，供界面提示"登录已过期"
+onUnauthorized(() => {
+  useAuth.setState({ token: '', user: null, expired: true });
+});

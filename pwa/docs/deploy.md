@@ -1,0 +1,124 @@
+# 部署指南（PWA）
+
+本文覆盖 PWA 客户端的本地开发、局域网使用与生产部署。协议细节见 [opencode-api.md](./opencode-api.md)。
+
+## 架构
+
+```
+                  ┌───────────────────────────────┐
+手机/电脑浏览器 ──→│ 反代（Caddy / Nginx）           │
+                  │  · /          → PWA 静态文件    │
+                  │  · /api/*     → opencode       │
+                  └───────┬───────────────┬────────┘
+                          │ http(内网)    │ https
+                          ▼               ▼
+                   opencode serve    账户服务器
+                   (127.0.0.1:4096)  (FastAPI, JWT)
+```
+
+三个关键点：
+
+1. **浏览器只看到 https** —— 反代到 opencode 的 http 跳发生在服务器内部，不受混合内容限制。
+2. **同源 ⇒ 无跨域** —— PWA 与 opencode 同域后，不需要任何 CORS 配置。
+3. **账户服务器是独立服务** —— 跨域调用，它的 FastAPI 已配置 `allow_origins=["*"]`（`app/main.py`）。
+
+## 本地开发
+
+```bash
+cd pwa
+npm install
+npm run dev -- --host          # http://localhost:5173
+```
+
+- 开发模式**不注册 Service Worker**（vite-plugin-pwa 的 `devOptions.enabled` 默认 false），
+  因此浏览器不会出现"安装应用"提示，也无离线能力。
+- 调试 opencode 时用 `http://localhost:5173` 访问 —— opencode 默认放行 `http://localhost:*`，
+  **无需任何额外配置**即可直连内网 opencode（如 `http://192.168.2.158:4096`）。
+
+## 局域网使用（手机）
+
+PWA 与 opencode 不同源时，需要 opencode 显式放行来源：
+
+```bash
+opencode serve --port 4096 --cors http://192.168.2.109:5173
+```
+
+- `--cors` **可重复传**、**精确匹配 Origin**（协议+主机+端口，无末尾斜杠）、**不支持通配符**。
+- 走局域网 IP 访问时，PWA **不是安全上下文** → Service Worker 无法注册 → 装不了应用、无离线。
+  想要完整的 PWA 体验，请用下面的生产部署（https）。
+
+## 生产部署
+
+### 1. 构建 PWA
+
+```bash
+cd pwa
+npm ci
+npm run build                 # 产物在 pwa/dist/（含 manifest 与 Service Worker）
+```
+
+### 2. 启动 opencode
+
+```bash
+opencode serve --hostname 127.0.0.1 --port 4096
+```
+
+- 只监听回环地址即可（外部由反代访问），更安全。
+- 新版 opencode **强制鉴权**：密码来自 `OPENCODE_PASSWORD`（或 `OPENCODE_SERVER_PASSWORD`），
+  未设置时服务端会随机生成并打印 `server password <pw>`。该密码即 PWA 中"后端地址"旁的
+  **鉴权 Token**，用户名固定 `opencode`。
+- v2 鉴权走 HTTP Basic；**同源反代下不需要 `--cors`**。
+
+### 3. 反代配置（Caddy）
+
+```caddy
+ocode.yourdomain.com {
+    root * /srv/ocode-pwa
+    file_server
+    try_files {path} /index.html          # React Router SPA 回退
+
+    reverse_proxy /api/* 127.0.0.1:4096    # opencode API（同源 → 无 CORS / 无混合内容）
+}
+```
+
+> Caddy 的 `reverse_proxy` 默认流式转发，**SSE（`/api/event`）无需额外配置**
+> （若用 Nginx 需 `proxy_buffering off;` 且 `proxy_read_timeout` 调大）。
+
+### 4. 在 PWA 中填写后端地址
+
+后端地址填 **与 PWA 同源的域名**：`https://ocode.yourdomain.com`。
+客户端会以 `/api/...` 路径访问（v2 协议约定），协议探测走 `/api/info` → 自动识别为 v2。
+
+多台机器各跑一个 opencode 时，给每台配一个子域名（如 `nuc1.yourdomain.com`），
+在 PWA 里分别添加为多个后端即可。
+
+### 5. 账户服务器（可选，用于登录/云同步）
+
+```bash
+cd OCodeControllerBackend
+docker compose up -d          # 容器内 8111 → 主机 16081
+```
+
+再由同一个反代（或既有反代）以 https 暴露，例如 `ocodecontroller.yourdomain.com`。
+PWA 的账户服务器地址可在「我的 → 账户服务器」里修改（默认 `https://ocodecontroller.liyulingyue.com`）。
+
+## 场景速查
+
+| PWA 访问 | 后端地址 | 结果 |
+|---|---|---|
+| `http://localhost:5173` | `http://内网IP:4096` | ✅ 免配置（本机调试） |
+| `http://内网IP:5173` | `http://内网IP:4096` | ⚠️ 需 `--cors <PWA源>`；无 SW/无离线 |
+| `https://域名` | `https://域名`（同源反代） | ✅ **生产正解**：可安装、有离线、无跨域 |
+| `https://域名` | `http://内网IP:4096` | ❌ 混合内容，浏览器直接拦截 |
+
+## 故障排查
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 「测试连通」报 `Failed to fetch` | CORS 未放行 | 看浏览器控制台的 CORS 报错；同源部署可避免 |
+| 「测试连通」报 `Mixed Content` | HTTPS 页面请求 http 接口 | 改用同源反代 |
+| 地址栏没有「安装」图标 | Service Worker 未注册 | 非安全上下文（用 localhost 或 https）；dev 模式需 `npm run build && npm run preview` |
+| 装了应用但离线打不开 | SW 未缓存 app shell | 确认部署的是 `npm run build` 产物而非 dev server |
+| 请求 401 | opencode 强制鉴权 | 填入启动日志里的 `server password`；用户名 `opencode` |
+| 聊天一直「思考中…」 | 未连上事件流 | 看顶栏是否显示「未连接事件流」；检查反代是否缓冲了 SSE |
+| 顶部提示「未连接事件流」 | SSE 握手失败 | 检查反代超时与缓冲设置（Nginx 需 `proxy_buffering off`） |

@@ -15,7 +15,7 @@ function PlanBadge({ plan }: { plan: string }) {
 }
 
 export default function AccountPage() {
-  const { token, user, serverUrl, login, register, refreshMe, redeem, logout, setServerUrl } = useAuth();
+  const { token, user, serverUrl, expired, login, register, refreshMe, redeem, logout, setServerUrl, clearExpired } = useAuth();
   const backends = useBackends((s) => s.backends);
   const sessions = useSessions((s) => s.sessions);
 
@@ -34,8 +34,16 @@ export default function AccountPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  /** 统一错误文案：401（token 失效）给出可读提示，其余用服务端消息 */
+  function errorText(e: unknown): string {
+    const status = (e as { status?: number } | null)?.status;
+    if (status === 401) return '登录已过期，请重新登录';
+    return e instanceof Error ? e.message : String(e);
+  }
+
   async function submitAuth() {
     setNotice(null);
+    clearExpired();
     if (!username.trim() || !password) {
       setNotice({ kind: 'err', text: '请填写用户名和密码' });
       return;
@@ -61,7 +69,7 @@ export default function AccountPage() {
         setNotice({ kind: 'ok', text: '注册成功，请登录' });
       }
     } catch (e) {
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+      setNotice({ kind: 'err', text: errorText(e) });
     } finally {
       setBusy(false);
     }
@@ -75,7 +83,7 @@ export default function AccountPage() {
       setNotice({ kind: 'ok', text: msg });
       setRedeemCode('');
     } catch (e) {
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+      setNotice({ kind: 'err', text: errorText(e) });
     } finally {
       setBusy(false);
     }
@@ -117,7 +125,7 @@ export default function AccountPage() {
       await accountApi.pushSync(serverUrl, token, buildSyncPayload());
       setNotice({ kind: 'ok', text: `已保存 ${backends.length} 个后端，${sessions.length} 个会话` });
     } catch (e) {
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+      setNotice({ kind: 'err', text: errorText(e) });
     } finally {
       setBusy(false);
     }
@@ -174,7 +182,7 @@ export default function AccountPage() {
       }
       setNotice({ kind: 'ok', text: `已拉取：新增 ${addedBackends} 个后端，${addedSessions} 个会话` });
     } catch (e) {
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+      setNotice({ kind: 'err', text: errorText(e) });
     } finally {
       setBusy(false);
     }
@@ -219,6 +227,11 @@ export default function AccountPage() {
 
       {!token ? (
         <div className="mx-3 mt-3 rounded-xl border border-line-light bg-surface p-4">
+          {expired && (
+            <p className="mb-3 rounded-lg bg-unread/10 px-3 py-2 text-xs text-unread">
+              登录已过期，请重新登录
+            </p>
+          )}
           <div className="mb-3 flex gap-4 text-sm">
             <button
               className={panel === 'login' ? 'font-semibold text-accent' : 'text-secondary'}
