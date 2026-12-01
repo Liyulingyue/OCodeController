@@ -20,12 +20,16 @@ export interface SessionMeta {
 
 interface SessionsState {
   sessions: SessionMeta[];
+  /** 当前正在查看的会话 id（非持久化）：用于避免"正在看却加未读" */
+  activeSessionId: string;
   add: (s: Omit<SessionMeta, 'id' | 'lastAccess' | 'isWorking' | 'unreadCount'>) => SessionMeta;
   update: (id: string, patch: Partial<SessionMeta>) => void;
   remove: (id: string) => void;
   byId: (id: string) => SessionMeta | undefined;
   touch: (id: string) => void;
   enter: (id: string) => void;       // 进入会话：清未读、置活跃
+  setActive: (id: string) => void;   // 页面挂载
+  clearActive: (id: string) => void; // 页面卸载（仅当仍是自己才清）
   setWorking: (id: string, working: boolean) => void;
   addUnread: (id: string) => void;
   /** 后端绑定变更时（如后端被删除）清理悬挂引用 */
@@ -44,6 +48,7 @@ export const useSessions = create<SessionsState>()(
   persist(
     (set, get) => ({
       sessions: [],
+      activeSessionId: '',
 
       add: (s) => {
         const session: SessionMeta = { ...s, id: newId(), lastAccess: Date.now(), isWorking: false, unreadCount: 0 };
@@ -73,6 +78,14 @@ export const useSessions = create<SessionsState>()(
         const session = get().sessions.find((s) => s.id === id);
         if (!session) return;
         get().update(id, { lastAccess: Date.now(), unreadCount: 0 });
+        set({ activeSessionId: id });
+      },
+
+      setActive: (id) => set({ activeSessionId: id }),
+
+      clearActive: (id) => {
+        // 仅当仍指向自己时才清（切页时新页面的 effect 可能已先设置）
+        if (get().activeSessionId === id) set({ activeSessionId: '' });
       },
 
       setWorking: (id, working) => {
@@ -83,8 +96,11 @@ export const useSessions = create<SessionsState>()(
       },
 
       addUnread: (id) => {
-        const session = get().sessions.find((s) => s.id === id);
-        if (session) get().update(id, { unreadCount: session.unreadCount + 1 });
+        const state = get();
+        // 用户正在看这个会话 → 不加未读
+        if (state.activeSessionId === id) return;
+        const session = state.sessions.find((s) => s.id === id);
+        if (session) state.update(id, { unreadCount: session.unreadCount + 1 });
       },
 
       detachBackend: (backendId) => {

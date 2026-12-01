@@ -23,6 +23,8 @@ OpenCode 的多后端远程控制客户端。**主线 = PWA 客户端 + Rust 单
 - 主题：CSS 变量驱动（`src/theme/themes.ts`），组件只用语义类（`bg-surface` 等）。
 - 常见错误：不手写 base64（用 `util.ts` 的 `toBase64Utf8`）、不用 `Date.now()` 当 ID、
   GET 请求不带 `Content-Type`（避免 CORS 预检）。
+- **调试提示**：改动 `src/stores/*.ts` 后若页面白屏（`#root` 为空），多半是 Vite 热替换导致
+  zustand store 出现双实例（旧实例缺少新导出的方法）——**重启 dev server** 即可，不是代码 bug。
 
 ## 后端（Rust）
 

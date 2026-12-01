@@ -8,7 +8,7 @@ import MessageView from '../components/MessageView';
 import { opencodeApi } from '../api/opencodeClient';
 import { connectEventStream } from '../api/sse';
 import type { AppSseEvent, SseConnection, SseHandlers } from '../api/sse';
-import type { OpenCodeMessage } from '../api/types';
+import type { OpenCodeMessage, OpenCodeMessagePart } from '../api/types';
 import type { DisplayMessage } from '../chat/display';
 import { toDisplay } from '../chat/display';
 import { plainText } from '../chat/messageBlocks';
@@ -89,7 +89,7 @@ export default function ChatPage() {
 
   // ---- SSE ----
 
-  /** 把当前流式气泡固化为一条临时正文消息（权威内容以 POST 返回/下次拉取为准） */
+  /** 把当前流式气泡固化为一条正式消息（权威内容以 POST 返回/下次拉取为准） */
   const finalizeStreaming = useCallback(() => {
     const cur = streamingRef.current;
     if (!cur || (!cur.content && !cur.reasoning)) return;
@@ -97,20 +97,28 @@ export default function ChatPage() {
     if (abortRef.current) return;
     streamingRef.current = null;
     setStreaming(null);
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined
-          ? {
-              ...m,
-              id: cur.messageId || m.id,
-              isLoading: false,
-              streamText: cur.content,
-              streamReasoning: cur.reasoning || undefined,
-              model: m.model,
-            }
-          : m,
-      ),
-    );
+    const messageId = cur.messageId || `stream-${Date.now()}`;
+    // 把流式内容还原成标准消息结构，渲染层无需特殊处理
+    const parts: OpenCodeMessagePart[] = [];
+    if (cur.reasoning) parts.push({ id: '', type: 'reasoning', text: cur.reasoning });
+    if (cur.content) parts.push({ id: '', type: 'text', text: cur.content });
+    const raw: OpenCodeMessage = {
+      info: { id: messageId, sessionID: '', role: 'assistant', time: { created: Date.now() } },
+      parts,
+    };
+    setMessages((prev) => {
+      const idx = prev.findIndex(
+        (m) => m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined,
+      );
+      if (idx >= 0) {
+        // 替换已有的加载/流式气泡
+        const next = [...prev];
+        next[idx] = { ...next[idx], id: messageId, isLoading: false, raw, model: next[idx].model };
+        return next;
+      }
+      // 没有对应气泡（例如用户切走后又切回）：把流式内容作为新消息追加，避免内容丢失
+      return [...prev, { id: messageId, role: 'assistant', timestamp: Date.now(), raw, model: undefined }];
+    });
   }, []);
 
   /** 权限审批请求到达：事件自带 ID 时直接用；缺 ID 时拉待审批列表获取 */
@@ -278,6 +286,7 @@ export default function ChatPage() {
     mountedRef.current = true;
     if (!meta || !backend) return;
     useSessions.getState().enter(id);
+    useSessions.getState().setActive(id);
     appliedModelRef.current = meta.preferredModel || undefined;
 
     // 尚无远程会话时立即创建：SSE 只能在会话存在后订阅，
@@ -327,6 +336,7 @@ export default function ChatPage() {
 
     return () => {
       mountedRef.current = false;
+      useSessions.getState().clearActive(id);
       // 注意：这里不中止发送请求。服务端会继续生成，完成后由 sendPrompt 拉取权威消息，
       // 并给会话累加未读数（切页不再丢回复）。只有用户点"停止"才真正 abort。
       clearTimeout(draftTimerRef.current);
