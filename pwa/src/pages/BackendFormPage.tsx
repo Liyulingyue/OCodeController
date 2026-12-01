@@ -131,7 +131,8 @@ export default function BackendFormPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setUrl(proxyUrl);
+                  // 反代前缀 /oc/ 与账户 API 的 /api/ 严格分离，职责不混淆
+                  setUrl(`${proxyUrl.replace(/\/+$/, '')}/oc/default`);
                   if (!notes) setNotes('经反代');
                   setTestState('idle');
                   setTestMsg('');

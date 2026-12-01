@@ -13,16 +13,26 @@ ocode-server
 替代旧的 `OCodeControllerBackend/`（Python + FastAPI + SQLAlchemy + Docker），
 不再需要 Python 运行时、虚拟环境、pip 依赖或 docker-compose。
 
+## 路由与职责划分
+
+**两拨功能，前缀严格分离，互不混淆**：
+
+| 前缀 | 归属 | 内容 |
+|---|---|---|
+| `/api/*` | **账户 API**（本服务自有） | `/api/auth/*` 登录、`/api/sync` 云同步、`/api/configs`、`/api/sessions`、`/api/devices` |
+| `/oc/*` | **反代**（转发 opencode） | `/oc/<name>/*` → 对应上游的 opencode API |
+| `/` | 静态托管 | PWA 构建产物（SPA 回退） |
+| `/health`、`/__upstreams` | 服务自身 | 健康检查、上游清单（不含凭据） |
+
+> 刻意**不用** `/api/*` 转发 opencode：两者前缀不同，语义清晰，
+> 且 opencode 将来新增 `/api/*` 端点也不会与账户 API 冲突。
+
 ## 为什么这样切分路径
 
-opencode v2 的全部 API 都在 `/api/` 下（`/api/session`、`/api/event`、`/api/model`…），
-而账户 API 原本也在 `/api/` 下（`/api/auth`、`/api/sync`）。两者路径不重叠，
-因此：
-
-- **显式注册的账户路由优先**（`/api/sync` → 账户 API）
-- **未匹配到的 `/api/*` 落到 fallback** → 转发 opencode
-
-于是 **PWA 侧零改动**：账户服务器地址与后端地址都填同一个 `https://你的域名`。
+opencode v2 的全部 API 都在 `/api/` 下（`/api/session`、`/api/event`…）。
+若直接把转发也挂在 `/api/*`，就会出现"同一前缀两套语义"（本服务自有 vs 转发），
+既容易混淆，也会与 opencode 的新端点撞车。故转发统一走 `/oc/<name>/`，
+账户 API 独占 `/api/*`。
 
 ## 构建
 
@@ -129,9 +139,10 @@ PWA 中添加后端时，后端地址填：
 
 | 后端地址 | 连到 |
 |---|---|
-| `https://你的域名` | 默认上游（`--opencode`） |
+| `https://你的域名/oc/default` | 默认上游（`--opencode`） |
 | `https://你的域名/oc/nuc1` | 名为 nuc1 的上游（凭据由反代注入） |
 | `https://你的域名/oc/gpu` | 名为 gpu 的上游 |
+| `http://192.168.x.x:4096` | 直连（不经反代，需目标放行 CORS） |
 
 **为什么这样能连到任意 opencode**：浏览器始终只与你的域名同源，
 CORS / 混合内容 / Private Network Access 三者均不参与，由服务端代为转发

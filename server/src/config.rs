@@ -110,6 +110,10 @@ impl Config {
             Some((n, t)) => (n, t),
             None => (rest, ""),
         };
+        // "default" 指代 --opencode 配置的默认上游
+        if name == "default" {
+            return self.opencode_base().map(|b| (b, tail.to_string()));
+        }
         let base = self
             .upstream_map()
             .into_iter()

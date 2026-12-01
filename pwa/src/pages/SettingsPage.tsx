@@ -153,7 +153,9 @@ export default function SettingsPage() {
           />
           <p className="mt-2 text-[11px] leading-relaxed text-muted">
             反代服务只负责流量转发与解决 http/https 问题。在「后端管理」新增后端时
-            点「使用反代地址」即可把后端指向它，浏览器只与反代同源通信。
+            点「使用反代地址」即可把后端指向它（地址形如{' '}
+            <code className="text-secondary">{`${settings.proxyUrl || 'https://…'}/oc/default`}</code>
+            ），浏览器只与反代同源通信。
             {settings.proxyUrl && (
               <>
                 <br />

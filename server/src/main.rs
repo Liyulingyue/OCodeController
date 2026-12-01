@@ -125,7 +125,7 @@ async fn upstreams(
         .map(|(name, url)| serde_json::json!({ "name": name, "url": url, "path": format!("/oc/{name}") }))
         .collect();
     if let Some(default) = state.config.opencode_base() {
-        list.push(serde_json::json!({ "name": "default", "url": default, "path": "" }));
+        list.push(serde_json::json!({ "name": "default", "url": default, "path": "/oc/default" }));
     }
     (StatusCode::OK, axum::Json(list))
 }
@@ -135,19 +135,14 @@ async fn upstreams(
 /// - 其它 → PWA 静态文件（若配置了静态目录），未知路径回退 index.html（SPA 路由）
 ///
 /// v2 的端点全部在 /api/ 下；v1（旧版 opencode）在裸路径上，故单独列出。
+/// opencode 的 API 路径：只走 /oc/<name>/... 前缀。
+///
+/// 职责分离（两拨功能，前缀不同，互不混淆）：
+/// - `/api/*` 是本服务自己的账户 API（登录、同步、配置）
+/// - `/oc/*`  是转发给 opencode 的流量
+/// 这样 opencode 将来新增 /api/* 端点也不会与账户 API 冲突。
 fn is_opencode_path(path: &str) -> bool {
-    if path.starts_with("/api/") {
-        return true;
-    }
-    // 具名上游前缀 /oc/<name>/...
-    if path.starts_with("/oc/") {
-        return true;
-    }
-    // v1 遗留路径：/session*, /event, /provider, /global/*, /find/*, /file, /experimental/*
-    const V1_PREFIXES: &[&str] = &[
-        "/session", "/event", "/provider", "/global/", "/find/", "/file", "/experimental/",
-    ];
-    V1_PREFIXES.iter().any(|p| path == *p || path.starts_with(p))
+    path.starts_with("/oc/")
 }
 
 async fn fallback(
