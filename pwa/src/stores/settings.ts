@@ -5,6 +5,8 @@ import { applyThemeToDocument } from '../theme/themes';
 
 export type DarkMode = 'system' | 'light' | 'dark';
 export type HistoryLoadMode = 'all' | 'latest';
+/** 反代模式：auto=仅 https 页面访问 http 后端时自动走反代；always=所有 opencode 流量都走反代 */
+export type ProxyMode = 'auto' | 'always';
 
 interface SettingsState {
   theme: string;
@@ -14,8 +16,11 @@ interface SettingsState {
   historyLoadMode: HistoryLoadMode;
   displayUsername: string;
   recentPaths: string[];
-  /** 反代服务地址（如 https://ocode.example.com）：所有 opencode 流量经此转发，解决 http/https 问题 */
-  proxyUrl: string;
+  /**
+   * 反代模式。反代地址不单独配置——它就是「后端服务器」地址（stores/auth.ts 的 serverUrl）：
+   * 同一个 ocode-server 既做账户 API，又做 opencode 转发。
+   */
+  proxyMode: ProxyMode;
   setTheme: (theme: string) => void;
   setDarkMode: (mode: DarkMode) => void;
   setEnableMarkdown: (v: boolean) => void;
@@ -23,7 +28,7 @@ interface SettingsState {
   setHistoryLoadMode: (mode: HistoryLoadMode) => void;
   setDisplayUsername: (name: string) => void;
   addRecentPath: (path: string) => void;
-  setProxyUrl: (url: string) => void;
+  setProxyMode: (mode: ProxyMode) => void;
 }
 
 function systemPrefersDark(): boolean {
@@ -45,7 +50,7 @@ export const useSettings = create<SettingsState>()(
       historyLoadMode: 'all',
       displayUsername: 'User',
       recentPaths: [],
-      proxyUrl: '',
+      proxyMode: 'auto',
 
       setTheme: (theme) => { set({ theme }); applyTheme(); },
       setDarkMode: (darkMode) => { set({ darkMode }); applyTheme(); },
@@ -58,7 +63,7 @@ export const useSettings = create<SettingsState>()(
         const rest = get().recentPaths.filter((p) => p !== path);
         set({ recentPaths: [path, ...rest].slice(0, 10) });
       },
-      setProxyUrl: (proxyUrl) => set({ proxyUrl: proxyUrl.trim() }),
+      setProxyMode: (proxyMode) => set({ proxyMode }),
     }),
     { name: 'ocode-settings' },
   ),

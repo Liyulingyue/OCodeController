@@ -25,12 +25,12 @@ pub struct Config {
 
     /// 具名上游：name=url，可重复传。PWA 中后端地址填 https://域名/oc/<name> 即可
     /// 连到对应的 opencode（浏览器始终同源，不触发 CORS / 混合内容 / PNA）。
-    #[arg(long = "upstream", value_name = "NAME=URL")]
+    #[arg(long = "upstream", value_name = "NAME=URL", value_delimiter = ',', env = "UPSTREAMS")]
     pub upstreams: Vec<String>,
 
     /// 上游凭据：name=user:token，可重复传。转发时注入 Basic 认证，
     /// 浏览器无需（也不应）持有 opencode 密码。
-    #[arg(long = "credential", value_name = "NAME=USER:TOKEN")]
+    #[arg(long = "credential", value_name = "NAME=USER:TOKEN", value_delimiter = ',', env = "CREDENTIALS")]
     pub credentials: Vec<String>,
 
     /// TLS 证书（PEM）
@@ -60,6 +60,20 @@ pub struct Config {
     /// 允许的跨域来源（逗号分隔）；默认回显任意来源（与旧版一致，便于本地联调）
     #[arg(long, env = "CORS_ORIGINS", default_value = "*")]
     pub cors_origins: String,
+
+    /// 地址式转发策略（/oc/<base64url(地址)>/...）：
+    /// any=允许任意 http(s) 地址；private=仅内网/回环地址（公网部署推荐，防 SSRF）；
+    /// off=禁用地址式转发（只认 --upstream 名与云端登记的后端 id）
+    #[arg(long, env = "OC_TARGET_POLICY", default_value = "any")]
+    pub oc_target_policy: String,
+}
+
+/// 地址式转发的准入策略
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetPolicy {
+    Any,
+    Private,
+    Off,
 }
 
 impl Config {
@@ -103,23 +117,24 @@ impl Config {
             .collect()
     }
 
-    /// 从 /oc/<name>/... 中解析出上游 base url 与剩余路径
-    pub fn resolve_upstream(&self, path: &str) -> Option<(String, String)> {
-        let rest = path.strip_prefix("/oc/")?;
-        let (name, tail) = match rest.split_once('/') {
-            Some((n, t)) => (n, t),
-            None => (rest, ""),
-        };
-        // "default" 指代 --opencode 配置的默认上游
+    /// 按名称取静态上游 base url：`default` → --opencode，其余查 --upstream
+    pub fn upstream_by_name(&self, name: &str) -> Option<String> {
         if name == "default" {
-            return self.opencode_base().map(|b| (b, tail.to_string()));
+            return self.opencode_base();
         }
-        let base = self
-            .upstream_map()
+        self.upstream_map()
             .into_iter()
             .find(|(n, _)| n == name)
-            .map(|(_, u)| u)?;
-        Some((base, tail.to_string()))
+            .map(|(_, u)| u)
+    }
+
+    /// 地址式转发策略
+    pub fn target_policy(&self) -> TargetPolicy {
+        match self.oc_target_policy.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" => TargetPolicy::Off,
+            "private" | "lan" | "internal" => TargetPolicy::Private,
+            _ => TargetPolicy::Any,
+        }
     }
 
     /// 取某个具名上游的凭据（配置了才有）

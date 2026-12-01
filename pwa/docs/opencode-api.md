@@ -130,7 +130,7 @@ cursor 是 base64url 的 `{id, order, direction}`，`direction` 相对 **`order`
 
 未变：`POST /api/auth/login`（form-urlencoded）/`register`/`GET /api/auth/me`/`POST /api/auth/redeem`/
 `GET|PUT /api/sync`（PUT 客户端权威全量替换；GET 拉 取 merge-add-only）。
-默认服务器 `https://ocodecontroller.liyulingyue.com`。国内镜像为 http://，HTTPS PWA 下不可用（Mixed Content）。
+账户服务器地址由用户在「我的」页填写（`auth.serverUrl`，默认空；该地址同时充当 opencode 反代出口）。
 
 ---
 

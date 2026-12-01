@@ -1,5 +1,6 @@
 // API 层共享工具：UTF-8 安全的 base64、鉴权头、错误类型
 import type { BackendRef } from './types';
+import { transportUrl } from './transport';
 
 export class OpenCodeApiError extends Error {
   constructor(message: string, public status?: number) {
@@ -25,8 +26,13 @@ export function authHeaders(backend: BackendRef, hasBody = false): Record<string
   return headers;
 }
 
+/**
+ * 后端地址 → 实际请求地址（去尾斜杠）。
+ * 配置了反代服务时，这里把真实地址包装成 `<反代根>/oc/<base64url(地址)>`，
+ * 所有 opencode 调用都经过本函数，因此页面/适配层无需感知反代。
+ */
 export function baseUrl(url: string): string {
-  return url.replace(/\/+$/, '');
+  return transportUrl(url);
 }
 
 /** 把 "provider/model" 字符串拆开；不符合格式返回 undefined */

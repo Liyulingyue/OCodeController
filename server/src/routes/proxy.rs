@@ -1,11 +1,19 @@
-// opencode 反代：/api/* 中不属于账户 API 的路径 → 上游 opencode
+// opencode 反代：/oc/<段>/... → 上游 opencode
 // 关键：SSE（/api/event）必须逐块透传，不缓冲。
+//
+// /oc/<段> 的三种解析方式（按优先级）：
+//   ① 地址式：段是 base64url("http://host:port") → 纯转发，凭据由客户端自带（无需登录、无需建表）
+//   ② 静态名：--upstream <name> / --opencode（对应 default）→ 服务端注入 --credential
+//   ③ 后端 id：backend_configs 表（云同步推来的登记）→ 服务端注入登记的凭据
+use std::net::IpAddr;
+
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 
+use crate::config::TargetPolicy;
 use crate::AppState;
 
 /// 标准 base64（HTTP Basic 用）
@@ -21,6 +29,207 @@ fn base64_encode(input: &[u8]) -> String {
         out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
     }
     out
+}
+
+/// base64 / base64url 解码（容忍缺省填充；路径段里 `+/` 与 `-_` 都接受）
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a') as u32 + 26,
+            b'0'..=b'9' => (c - b'0') as u32 + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        })
+    }
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for &c in input.as_bytes() {
+        if c == b'=' {
+            continue;
+        }
+        buf = (buf << 6) | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// 若路径段是 base64url(目标地址)，解出目标地址
+fn decode_target_segment(seg: &str) -> Option<String> {
+    if seg.len() < 10 {
+        return None; // 太短不可能是地址
+    }
+    let text = String::from_utf8(base64_decode(seg)?).ok()?;
+    let text = text.trim_end_matches('/');
+    if text.starts_with("http://") || text.starts_with("https://") {
+        Some(text.to_string())
+    } else {
+        None
+    }
+}
+
+fn json_error(status: StatusCode, detail: impl Into<String>) -> Response {
+    (status, axum::Json(serde_json::json!({ "detail": detail.into() }))).into_response()
+}
+
+/// 拆解 /oc/<段>/<路径>?<查询>
+fn split_oc_path(path_and_query: &str) -> Option<(String, String, String)> {
+    let rest = path_and_query.strip_prefix("/oc/")?;
+    let (seg, tail) = match rest.split_once('/') {
+        Some((s, t)) => (s.to_string(), format!("/{t}")),
+        None => (rest.to_string(), String::new()),
+    };
+    let (tail_path, query) = match tail.split_once('?') {
+        Some((p, q)) => (p.to_string(), format!("?{q}")),
+        None => (tail, String::new()),
+    };
+    let tail_path = if tail_path.is_empty() { "/".to_string() } else { tail_path };
+    Some((seg, tail_path, query))
+}
+
+/// 从 URL 取 host 与端口（够用的手写解析，不引 url crate）
+fn host_port(url: &str) -> Option<(String, u16)> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?; // 去掉 userinfo
+    let https = url.starts_with("https://");
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']')?;
+        (h.to_string(), tail.strip_prefix(':').and_then(|p| p.parse().ok()))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+                (h.to_string(), p.parse().ok())
+            }
+            _ => (authority.to_string(), None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port.unwrap_or(if https { 443 } else { 80 })))
+}
+
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || (o[0] == 100 && (64..128).contains(&o[1])) // CGNAT 100.64/10
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (s[0] & 0xfe00) == 0xfc00 // fc00::/7 唯一本地
+                || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 链路本地
+                || v6.to_ipv4_mapped()
+                    .map(|v4| is_private_ip(IpAddr::V4(v4)))
+                    .unwrap_or(false)
+        }
+    }
+}
+
+/// 目标是否为内网/回环地址（主机名则要求解析结果全部落在内网）
+async fn is_private_target(url: &str) -> bool {
+    let Some((host, port)) = host_port(url) else {
+        return false;
+    };
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return is_private_ip(ip);
+    }
+    let resolved = tokio::net::lookup_host((host.as_str(), port)).await;
+    match resolved {
+        Ok(addrs) => {
+            let ips: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
+            !ips.is_empty() && ips.iter().all(|ip| is_private_ip(*ip))
+        }
+        Err(_) => false,
+    }
+}
+
+/// 解析 /oc/<段> → (上游 base, 上游路径(含查询), 待注入凭据)
+async fn resolve_target(
+    state: &AppState,
+    path_and_query: &str,
+) -> Result<(String, String, Option<(String, String)>), Response> {
+    let Some((seg, tail_path, query)) = split_oc_path(path_and_query) else {
+        // 非 /oc/ 前缀 → 默认上游
+        return match state.config.opencode_base() {
+            Some(base) => Ok((base, path_and_query.to_string(), None)),
+            None => Err(json_error(
+                StatusCode::BAD_GATEWAY,
+                "opencode upstream not configured",
+            )),
+        };
+    };
+
+    // ① 地址式转发：段 = base64url(目标地址)。反代只做传输，凭据由客户端自带。
+    if let Some(target) = decode_target_segment(&seg) {
+        match state.config.target_policy() {
+            TargetPolicy::Off => {
+                return Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    "地址式转发已禁用（OC_TARGET_POLICY=off）",
+                ))
+            }
+            TargetPolicy::Private if !is_private_target(&target).await => {
+                return Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    format!("目标不是内网地址，已拒绝（OC_TARGET_POLICY=private）：{target}"),
+                ))
+            }
+            _ => {}
+        }
+        tracing::debug!(%target, "地址式转发");
+        return Ok((target, format!("{tail_path}{query}"), None));
+    }
+
+    // ② 静态上游：--upstream <name>，或 --opencode 对应的 default
+    if let Some(base) = state.config.upstream_by_name(&seg) {
+        return Ok((
+            base,
+            format!("{tail_path}{query}"),
+            state.config.credential_for(&seg),
+        ));
+    }
+
+    // ③ 云端登记的后端 id（backend_configs 表，凭据不出服务端）
+    match state.db.find_config_by_id(&seg) {
+        Ok(Some(row)) => {
+            let cred = row
+                .auth_token
+                .as_deref()
+                .map(|token| {
+                    (
+                        row.username.clone().unwrap_or_else(|| "opencode".to_string()),
+                        token.to_string(),
+                    )
+                });
+            Ok((
+                row.backend_url.trim_end_matches('/').to_string(),
+                format!("{tail_path}{query}"),
+                cred,
+            ))
+        }
+        Ok(None) => Err(json_error(
+            StatusCode::BAD_GATEWAY,
+            format!("unknown upstream '{seg}': 未在云端登记，且服务端无静态配置"),
+        )),
+        Err(e) => {
+            tracing::error!(error = %e, "查询后端配置失败");
+            Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))
+        }
+    }
 }
 
 /// 不应转发的逐跳首部
@@ -40,84 +249,9 @@ pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
 
-    // /oc/<name>/... → 路由到具名上游；其余 → 默认上游
-    // 具名上游优先用静态配置 --upstream，其次查 backend_configs（云同步推来的后端），
-    // 并注入该后端的 Basic 凭据 —— 反代只负责转发，不承担业务。
-    let mut injected_auth: Option<(String, String)> = None;
-    let (base, path_and_query) = match state.config.resolve_upstream(&path_and_query) {
-        Some((base, tail)) => {
-            // 静态上游若配置了凭据 → 转发时注入 Basic 认证
-            if let Some(name) = path_and_query
-                .strip_prefix("/oc/")
-                .and_then(|r| r.split_once('/'))
-                .map(|(n, _)| n.to_string())
-            {
-                if let Some((user, token)) = state.config.credential_for(&name) {
-                    injected_auth = Some((user, token));
-                }
-            }
-            let tail = if tail.is_empty() { "/".to_string() } else { format!("/{tail}") };
-            let q = path_and_query
-                .split_once('?')
-                .map(|(_, q)| format!("?{q}"))
-                .unwrap_or_default();
-            (base, format!("{tail}{q}"))
-        }
-        None if path_and_query.starts_with("/oc/") => {
-            let name = path_and_query
-                .strip_prefix("/oc/")
-                .and_then(|r| r.split_once('/'))
-                .map(|(n, _)| n.to_string())
-                .or_else(|| path_and_query.strip_prefix("/oc/").map(|n| n.to_string()))
-                .unwrap_or_default();
-            // 查该用户的已登记后端配置（云同步推来的 url + 凭据）
-            let cfg = match state.db.find_config_by_id(&name) {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!(error = %e, "查询后端配置失败");
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        axum::Json(serde_json::json!({ "detail": "database error" })),
-                    )
-                        .into_response();
-                }
-            };
-            match cfg {
-                Some(row) => {
-                    if let Some(token) = row.auth_token.as_deref() {
-                        let username = row.username.as_deref().unwrap_or("opencode");
-                        injected_auth = Some((username.to_string(), token.to_string()));
-                    }
-                    let tail = path_and_query
-                        .strip_prefix(&format!("/oc/{name}"))
-                        .map(|t| if t.is_empty() { "/".to_string() } else { t.to_string() })
-                        .unwrap_or_else(|| "/".to_string());
-                    let (tail, q) = match tail.split_once('?') {
-                        Some((t, q)) => (t.to_string(), format!("?{q}")),
-                        None => (tail, String::new()),
-                    };
-                    let tail = if tail.starts_with('/') { tail } else { format!("/{tail}") };
-                    (row.backend_url.trim_end_matches('/').to_string(), format!("{tail}{q}"))
-                }
-                None => {
-                    return (
-                        StatusCode::BAD_GATEWAY,
-                        axum::Json(serde_json::json!({ "detail": "unknown upstream" })),
-                    )
-                        .into_response();
-                }
-            }
-        }
-        None => match state.config.opencode_base() {
-            Some(base) => (base, path_and_query),
-            None => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    axum::Json(serde_json::json!({ "detail": "opencode upstream not configured" })),
-                )
-                    .into_response();
-            }
-        },
+    let (base, path_and_query, injected_auth) = match resolve_target(&state, &path_and_query).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
 
     let target = format!("{base}{path_and_query}");
@@ -138,11 +272,7 @@ pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response
         Ok(b) => b,
         Err(e) => {
             tracing::error!(error = %e, "读取请求体失败");
-            return (
-                StatusCode::BAD_REQUEST,
-                axum::Json(serde_json::json!({ "detail": "invalid request body" })),
-            )
-                .into_response();
+            return json_error(StatusCode::BAD_REQUEST, "invalid request body");
         }
     };
 
@@ -150,11 +280,10 @@ pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(error = %e, %target, "opencode 上游不可达");
-            return (
+            return json_error(
                 StatusCode::BAD_GATEWAY,
-                axum::Json(serde_json::json!({ "detail": format!("opencode upstream unreachable: {e}") })),
-            )
-                .into_response();
+                format!("opencode upstream unreachable: {e}"),
+            );
         }
     };
 
@@ -177,12 +306,64 @@ pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response
         .map(|chunk| chunk.map_err(|e| std::io::Error::other(e)));
     let body = Body::from_stream(stream);
 
-    resp.body(body).unwrap_or_else(|e| {
-        tracing::error!(error = %e, "构造代理响应失败");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            axum::Json(serde_json::json!({ "detail": "proxy error" })),
-        )
-            .into_response()
-    })
+    resp.body(body)
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "构造代理响应失败");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "proxy error")
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_roundtrip() {
+        for s in ["http://192.168.2.158:4096", "https://a.b/c?d=1", ""] {
+            let enc = base64_encode(s.as_bytes());
+            assert_eq!(base64_decode(&enc).unwrap(), s.as_bytes());
+        }
+    }
+
+    #[test]
+    fn target_segment_detection() {
+        let url = "http://192.168.2.158:4096";
+        let seg = base64_encode(url.as_bytes())
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_string();
+        assert_eq!(decode_target_segment(&seg).as_deref(), Some(url));
+        // 普通 id / 名字不会被误判
+        assert_eq!(decode_target_segment("nuc1"), None);
+        assert_eq!(decode_target_segment("default"), None);
+        assert_eq!(decode_target_segment("e2e-backend-001"), None);
+    }
+
+    #[test]
+    fn splits_oc_path() {
+        let (seg, path, q) = split_oc_path("/oc/nuc1/api/info?x=1").unwrap();
+        assert_eq!((seg.as_str(), path.as_str(), q.as_str()), ("nuc1", "/api/info", "?x=1"));
+        let (seg, path, q) = split_oc_path("/oc/nuc1").unwrap();
+        assert_eq!((seg.as_str(), path.as_str(), q.as_str()), ("nuc1", "/", ""));
+        assert!(split_oc_path("/api/info").is_none());
+    }
+
+    #[test]
+    fn parses_host_port() {
+        assert_eq!(host_port("http://192.168.2.158:4096"), Some(("192.168.2.158".into(), 4096)));
+        assert_eq!(host_port("https://oc.example.com"), Some(("oc.example.com".into(), 443)));
+        assert_eq!(host_port("http://[::1]:4096/x"), Some(("::1".into(), 4096)));
+        assert_eq!(host_port("http://user:pw@h:1"), Some(("h".into(), 1)));
+    }
+
+    #[test]
+    fn private_ip_ranges() {
+        for s in ["127.0.0.1", "192.168.2.158", "10.0.0.5", "172.16.0.1", "169.254.169.254", "::1", "fd00::1"] {
+            assert!(is_private_ip(s.parse().unwrap()), "{s} 应判为内网");
+        }
+        for s in ["8.8.8.8", "1.1.1.1", "2001:4860:4860::8888"] {
+            assert!(!is_private_ip(s.parse().unwrap()), "{s} 应判为公网");
+        }
+    }
 }

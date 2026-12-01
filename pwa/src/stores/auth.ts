@@ -1,8 +1,10 @@
 // 账户 store：登录态 + 用户信息（persist）
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { accountApi, onUnauthorized, DEFAULT_ACCOUNT_SERVER } from '../api/accountClient';
+import { accountApi, onUnauthorized } from '../api/accountClient';
 import type { AccountUser } from '../api/types';
+
+const NO_SERVER = '请先在「我的」页填写反代服务 / 后端 URL';
 
 interface AuthState {
   token: string;
@@ -23,12 +25,14 @@ export const useAuth = create<AuthState>()(
   persist(
     (set, get) => ({
       token: '',
-      serverUrl: DEFAULT_ACCOUNT_SERVER,
+      // 默认留空：用户自己填（同一个地址既是账户服务器，也是 opencode 反代）
+      serverUrl: '',
       user: null,
       expired: false,
 
       login: async (username, password) => {
         const { serverUrl } = get();
+        if (!serverUrl) throw new Error(NO_SERVER);
         const token = await accountApi.login(serverUrl, username, password);
         set({ token, expired: false });
         const user = await accountApi.me(serverUrl, token);
@@ -36,7 +40,9 @@ export const useAuth = create<AuthState>()(
       },
 
       register: async (username, password) => {
-        await accountApi.register(get().serverUrl, username, password);
+        const { serverUrl } = get();
+        if (!serverUrl) throw new Error(NO_SERVER);
+        await accountApi.register(serverUrl, username, password);
       },
 
       refreshMe: async () => {

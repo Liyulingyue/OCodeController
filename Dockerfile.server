@@ -1,0 +1,49 @@
+# 后端镜像：Rust 单二进制（账户 API + opencode 反代），与 PWA 完全解耦
+#
+#   docker build -f Dockerfile.server -t ocode-server:latest .
+#   docker run -d --name ocode-server -p 16082:8080 \
+#     -v ocode-data:/data -e SECRET_KEY=xxx ocode-server:latest
+#
+# 路由划分（两拨功能，前缀分离）：
+#   /api/*  账户 API（登录、云同步）
+#   /oc/*   转发给 opencode
+#   /health 健康检查
+
+# ---------- 构建 ----------
+# musl 静态链接：产物不依赖 glibc 版本，可放进任意发行版的镜像
+FROM rust:1-slim AS build
+# bcrypt / rusqlite(bundled) / ring 需要 C 工具链；musl-gcc 用于静态链接
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential pkg-config musl-tools \
+    && rm -rf /var/lib/apt/lists/*
+RUN rustup target add x86_64-unknown-linux-musl
+WORKDIR /app
+COPY server/Cargo.toml server/Cargo.lock ./
+COPY server/src ./src
+RUN cargo build --release --locked --target x86_64-unknown-linux-musl
+
+# ---------- 运行时 ----------
+FROM debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin ocode
+
+WORKDIR /app
+COPY --from=build /app/target/x86_64-unknown-linux-musl/release/ocode-server /usr/local/bin/ocode-server
+
+# SQLite 库放在挂载点里，容器重建不丢数据
+RUN mkdir -p /data && chown -R ocode:ocode /data
+VOLUME ["/data"]
+
+ENV LISTEN=0.0.0.0:8080 \
+    DATABASE_PATH=/data/ocode.db \
+    RUST_LOG=info
+
+EXPOSE 8080
+USER ocode
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/ocode-server"]

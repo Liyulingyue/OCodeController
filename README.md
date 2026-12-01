@@ -10,30 +10,72 @@ OpenCode 的多后端远程控制客户端。**主线 = PWA 客户端 + Rust 单
 
 ## 架构
 
+**两个容器，天然解耦**：
+
 ```
-浏览器 ──https──> ocode-server (Rust 单二进制)
-                    ├─ /api/auth|devices|configs|sessions|sync → 账户 API
-                    ├─ /api/* (其余)                            → 转发 opencode（SSE 逐块透传）
-                    └─ /                                          → PWA 静态文件（SPA 回退）
+浏览器 ──https──> ocode-pwa (nginx, 静态站)
+                        │  后端服务器地址在「我的」页里配置
+                        │
+                        ├─ 账户/云同步 ──https──> ocode-server (Rust 单二进制)
+                        │                              ├─ /api/*  账户 API（登录、云同步、配置）
+                        │                              └─ /oc/*   转发 opencode（SSE 逐块透传）
+                        │
+                        └─ 聊天流量 ────────────> 经 ocode-server /oc/* 到各 opencode
 ```
 
-同源部署 ⇒ **无 CORS、无混合内容**，PWA 可安装、可离线。
+- **职责分离**：反代（`/oc/*`，纯转发）与账户（`/api/*`，自有功能）路径前缀严格分开，不混淆。
+- **两种反代姿势**：
+  - **地址式**（默认推荐）：后端地址照填真实地址（如 `http://192.168.2.158:4096`），
+    传输层自动包装成 `/oc/<base64url(地址)>/…`，反代纯转发、无需登录，凭据由本机携带。
+  - **id 式**：`/oc/<后端id>`，反代查云端登记的目标与凭据，凭据不出服务端（需登录 + 同步）。
+- PWA 与后端可各自独立升级、独立扩缩容。
 
 ## 快速开始
 
+### 本地开发
+
 ```bash
 # 1) 构建 PWA
-cd pwa && npm install && npm run build      # 产物在 pwa/dist
+cd pwa && npm install && npm run dev          # http://localhost:5173
 
-# 2) 构建并启动后端
-cd ../server && cargo build --release
-./target/release/ocode-server \
-  --db ./data/ocode.db \
-  --static ../pwa/dist \
-  --opencode http://127.0.0.1:4096
+# 2) 启动后端
+cd ../server && cargo run -- --db ./data/ocode.db --opencode http://127.0.0.1:4096
 ```
 
-在 PWA 中：「账户服务器地址」与「后端地址」都填本服务地址即可。
+### 部署（两个容器，天然解耦）
+
+| 容器 | 内容 | 端口 |
+|---|---|---|
+| `ocode-pwa` | PWA 静态站（nginx），**不依赖后端** | 80 |
+| `ocode-server` | 账户 API + opencode 反代（Rust 单二进制） | 8080 |
+
+```bash
+docker compose up -d
+```
+
+- **PWA**：静态站；「我的」页里填后端服务器地址（同一地址既做账户 API 也做反代），也可直连任意 opencode
+- **后端**：`/api/*` 账户 API（登录、云同步）、`/oc/*` 转发 opencode
+
+### 生产（各给一个 https 域名）
+
+```
+https://pwa.example.com  →  ocode-pwa    (nginx + 自动证书)
+https://api.example.com  →  ocode-server (账户 API + 反代)
+```
+
+- PWA → 后端是**跨源**调用，由后端 CORS 放行（`CORS_ORIGINS`，默认回显任意来源；
+  生产建议写死 PWA 域名）。后端会回显具体 Origin 而非 `*`（带凭据时 `*` 会被浏览器拒绝）。
+- **接 http 的 opencode**：PWA「我的」页把后端服务器填成 `https://api.example.com`
+  （该地址同时是账户服务器），后端管理里照填真实地址 `http://192.168.2.158:4096` + 密码即可——
+  https 页面访问 http 后端时会自动经服务器转发（`/oc/<base64url(地址)>/…`）。
+  若后端是 https 但缺 CORS，可在同一页把反代模式切到「始终」。
+  公网暴露时建议给后端加 `OC_TARGET_POLICY=private`（只允许转发到内网地址）。
+- 也可以把上游写死在后端（浏览器不接触 opencode 密码）：
+  ```bash
+  UPSTREAMS="nuc1=http://192.168.2.158:4096"
+  CREDENTIALS="nuc1=opencode:123456"
+  ```
+  PWA 里对应填 `https://api.example.com/oc/nuc1`。
 
 ## 功能要点
 

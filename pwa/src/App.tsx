@@ -1,10 +1,9 @@
-import { BrowserRouter, Route, Routes } from 'react-router';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
 import AppShell from './components/AppShell';
 import SessionFormPage from './pages/SessionFormPage';
 import ChatPage from './pages/ChatPage';
 import BackendFormPage from './pages/BackendFormPage';
 import AccountPage from './pages/AccountPage';
-import SettingsPage from './pages/SettingsPage';
 
 export default function App() {
   return (
@@ -21,9 +20,10 @@ export default function App() {
         <Route path="/backends/new" element={<AppShell section="backends" detail={<BackendFormPage />} />} />
         <Route path="/backends/:id/edit" element={<AppShell section="backends" detail={<BackendFormPage />} />} />
 
-        {/* 我的分区 */}
+        {/* 我的分区：登录与设置已合并到同一页 */}
         <Route path="/account" element={<AppShell section="account" detail={<AccountPage />} />} />
-        <Route path="/settings" element={<AppShell section="account" detail={<SettingsPage />} />} />
+        {/* 旧链接兜底：/settings 已并入 /account */}
+        <Route path="/settings" element={<Navigate to="/account" replace />} />
       </Routes>
     </BrowserRouter>
   );

@@ -3,8 +3,6 @@
 
 import type { AccountUser, SyncPayload } from './types';
 
-export const DEFAULT_ACCOUNT_SERVER = 'https://ocodecontroller.liyulingyue.com';
-
 export class AccountApiError extends Error {
   constructor(message: string, public status?: number) {
     super(message);

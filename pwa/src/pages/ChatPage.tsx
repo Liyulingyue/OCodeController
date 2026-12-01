@@ -317,15 +317,19 @@ export default function ChatPage() {
       }
       // 3) 网络历史
       try {
+        // 远程会话可能仍在创建中：等它落定再拉历史，
+        // 否则会发出 /api/session//message 这类空 id 请求
+        const rid = meta.remoteSessionId || (creatingRef.current ? await creatingRef.current : '');
+        if (!rid) throw new Error('远程会话不可用');
         if (useSettings.getState().historyLoadMode === 'latest') {
-          const page = await opencodeApi.getMessages(backend, directory, sessionKey(), { limit: 20, order: 'desc' });
+          const page = await opencodeApi.getMessages(backend, directory, rid, { limit: 20, order: 'desc' });
           const asc = [...page.messages].reverse();
           setMessages(asc.map(toDisplay));
           // olderCursor 已按协议差异归一化（v1=previous / v2=next）
           setHistoryCursor(page.olderCursor);
           historyCursorRef.current = page.olderCursor;
         } else {
-          const page = await opencodeApi.getMessages(backend, directory, sessionKey());
+          const page = await opencodeApi.getMessages(backend, directory, rid);
           setMessages(page.messages.map(toDisplay));
         }
       } catch {

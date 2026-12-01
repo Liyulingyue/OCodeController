@@ -135,7 +135,7 @@ docker compose up -d          # 容器内 8111 → 主机 16081
 </details>
 
 再由同一个反代（或既有反代）以 https 暴露，例如 `ocodecontroller.yourdomain.com`。
-PWA 的账户服务器地址可在「我的 → 账户服务器」里修改（默认 `https://ocodecontroller.liyulingyue.com`）。
+PWA 的「反代服务 / 后端 URL」默认为空，需在「我的」页自行填写（不填则纯直连 opencode）。
 
 ## 容器管理（暂不实现）
 
@@ -172,14 +172,22 @@ PWA 的账户服务器地址可在「我的 → 账户服务器」里修改（�
 | `http://localhost:5173` | `http://内网IP:4096` | ✅ 免配置（本机调试） |
 | `http://内网IP:5173` | `http://内网IP:4096` | ⚠️ 需 `--cors <PWA源>`；无 SW/无离线 |
 | `https://域名` | `https://域名`（同源反代） | ✅ **生产正解**：可安装、有离线、无跨域 |
-| `https://域名` | `http://内网IP:4096` | ❌ 混合内容，浏览器直接拦截 |
+| `https://pwa域名`（「我的」页填了后端服务器） | `http://内网IP:4096` | ✅ 自动包装为 `/oc/<base64url(地址)>`，http 后端也能用 |
+| `https://域名` | `http://内网IP:4096`（未填后端服务器） | ❌ 混合内容，浏览器直接拦截 |
+
+> 后端服务器地址填在「我的」页（它同时是账户服务器：注册登录 / 云同步 / 反代都走它）。
+> 后端地址**照填真实地址**，无需手写 `/oc/…`；反代模式默认「自动」——
+> 只有 https 页面访问 http 后端时才经服务器转发，切到「始终」则全部流量都走服务器。
+> 若地址本身已是 `/oc/<名>` 形式（上游选择或云端同步来的），传输层会原样使用。
 
 ## 故障排查
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| 「测试连通」报 `Failed to fetch` | CORS 未放行 | 看浏览器控制台的 CORS 报错；同源部署可避免 |
-| 「测试连通」报 `Mixed Content` | HTTPS 页面请求 http 接口 | 改用同源反代 |
+| 「测试连通」报 `Failed to fetch` | CORS 未放行 | 看浏览器控制台的 CORS 报错；同源部署、或把反代模式切到「始终」 |
+| 「测试连通」报 `Mixed Content` | HTTPS 页面请求 http 接口 | 在「我的」页填后端服务器地址（自动走 `/oc/<base64url>`） |
+| 反代返回 403 `目标不是内网地址` | 后端开了 `OC_TARGET_POLICY=private`，目标解析到公网 | 改用内网地址，或把策略调回 `any` |
+| 反代返回 502 `unknown upstream` | 段既不是 base64url 地址，也不是静态名/后端 id | 检查后端地址是否被截断；或该 id 未同步到服务端 |
 | 地址栏没有「安装」图标 | Service Worker 未注册 | 非安全上下文（用 localhost 或 https）；dev 模式需 `npm run build && npm run preview` |
 | 装了应用但离线打不开 | SW 未缓存 app shell | 确认部署的是 `npm run build` 产物而非 dev server |
 | 请求 401 | opencode 强制鉴权 | 填入启动日志里的 `server password`；用户名 `opencode` |

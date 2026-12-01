@@ -1,15 +1,28 @@
 # 兼容 docker-compose v1（1.29）与 v2
 version: "3.7"
 
+# 两个容器天然解耦：
+#   pwa    纯静态站（nginx），不依赖后端；后端地址在 PWA 设置里配置
+#   server 账户 API + opencode 反代；不托管 PWA
 services:
-  ocode-server:
+  pwa:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.pwa
+    image: ocode-pwa:latest
+    container_name: ocode-pwa
+    ports:
+      - "16080:80"
+    restart: unless-stopped
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
     image: ocode-server:latest
     container_name: ocode-server
     ports:
-      - "16082:16082"
+      - "16082:8080"
     volumes:
       # SQLite 库：命名卷，容器重建不丢数据
       - ocode-data:/data
@@ -19,8 +32,16 @@ services:
     environment:
       # 生产环境务必改成随机密钥
       SECRET_KEY: ${SECRET_KEY:-change-this-to-a-random-secret-key}
-      # 需要反代 opencode 时打开（compose v1 用 host.docker.internal，v2 用 host-gateway）
+      # 允许 PWA 的跨域来源（默认回显任意来源，便于本地联调；生产建议写死 PWA 域名）
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      # 反代目标：默认上游（对应 PWA 里的 /oc/default）
       # OPENCODE_URL: http://host.docker.internal:4096
+      # 地址式转发准入（/oc/<base64url(地址)>）：any=任意 / private=仅内网 / off=禁用
+      # 公网暴露时建议 private，避免被当成内网探测跳板
+      OC_TARGET_POLICY: ${OC_TARGET_POLICY:-any}
+      # 具名上游（逗号分隔），配 CREDENTIALS 后由服务端注入凭据，浏览器无需持有密码
+      # UPSTREAMS: "nuc1=http://192.168.2.158:4096,gpu=http://10.0.0.5:4096"
+      # CREDENTIALS: "nuc1=opencode:123456"
     restart: unless-stopped
 
 volumes:

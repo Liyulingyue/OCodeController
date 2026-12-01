@@ -13,7 +13,8 @@ export interface Backend {
 
 interface BackendsState {
   backends: Backend[];
-  add: (b: Omit<Backend, 'id'>) => Backend;
+  /** id 可选：传入时保留原 id（云同步拉取的后端需与云端一致，反代按 id 查表） */
+  add: (b: Omit<Backend, 'id'> & { id?: string }) => Backend;
   update: (id: string, b: Omit<Backend, 'id'>) => void;
   remove: (id: string) => void;
   byId: (id: string) => Backend | undefined;
@@ -32,7 +33,7 @@ export const useBackends = create<BackendsState>()(
         // 同 URL 去重（保持 legacy 行为）
         const exists = get().backends.find((x) => x.url === b.url);
         if (exists) return exists;
-        const backend: Backend = { ...b, id: newId() };
+        const backend: Backend = { ...b, id: b.id ?? newId() };
         set({ backends: [...get().backends, backend] });
         return backend;
       },

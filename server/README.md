@@ -20,7 +20,7 @@ ocode-server
 | 前缀 | 归属 | 内容 |
 |---|---|---|
 | `/api/*` | **账户 API**（本服务自有） | `/api/auth/*` 登录、`/api/sync` 云同步、`/api/configs`、`/api/sessions`、`/api/devices` |
-| `/oc/*` | **反代**（转发 opencode） | `/oc/<name>/*` → 对应上游的 opencode API |
+| `/oc/*` | **反代**（转发 opencode） | `/oc/<段>/*` → 对应上游的 opencode API（段 = base64url 地址 / 静态名 / 后端 id） |
 | `/` | 静态托管 | PWA 构建产物（SPA 回退） |
 | `/health`、`/__upstreams` | 服务自身 | 健康检查、上游清单（不含凭据） |
 
@@ -72,6 +72,7 @@ cargo test                   # 单元测试
 | `--token-expire-minutes` | `ACCESS_TOKEN_EXPIRE_MINUTES` | `10080` | 令牌有效期（7 天） |
 | `--redeem-member` / `--redeem-vip` | `REDEEM_MEMBER` / `REDEEM_VIP` | `MEMBER2025` / `VIP2025` | 兑换码 |
 | `--cors-origins` | `CORS_ORIGINS` | `*` | 允许的跨域来源（逗号分隔） |
+| `--oc-target-policy` | `OC_TARGET_POLICY` | `any` | 地址式转发准入：`any` / `private`（仅内网）/ `off` |
 
 也支持 `.env` 文件（参考 `.env.example`）。
 
@@ -116,43 +117,69 @@ opencode serve --port 4096        # 或 opencode service set remote true（公�
 ocode-server --opencode http://127.0.0.1:4096 --static ../pwa/dist
 ```
 
-PWA 中两个地址都填 PWA 自身的地址：
-- 账户服务器地址 → `https://你的域名`
-- 后端地址 → `https://你的域名`
+PWA「我的」页只需填一个地址（默认为空，需自行填写）：
+- 反代服务 / 后端 URL → `https://你的域名`
 
+后端地址则填真实 opencode 地址（同源部署时就是 `https://你的域名`）。
 这样页面、账户 API、opencode API 三者同源，无 CORS、无混合内容。
 
-## 多上游：一个反代连多个 opencode
+## 多上游：反代目标地址从哪来
 
-`--upstream name=url` 可重复传，为每个 opencode 起一个名字；
-`--credential name=user:token` 可选，**转发时由服务端注入 Basic 认证，浏览器无需持有密码**：
+PWA 请求 `https://反代/oc/<段>/<opencode 路径>`，`<段>` 有三种解析方式（按优先级）：
+
+| `<段>` 形式 | 解析方式 | 凭据来源 | 需要登录/同步 |
+|---|---|---|---|
+| `base64url("http://host:port")` | **地址式**：纯转发到该地址 | 浏览器 `Authorization` 头，原样透传 | ❌ 不需要 |
+| `--upstream <name>` 的名字 / `default` | 静态上游 | 服务端注入 `--credential` | ❌ 不需要 |
+| 后端 id（如 `e2e-backend-001`） | 查 `backend_configs` 表 | 服务端注入登记的凭据 | ✅ 需要 |
+
+### 地址式转发（推荐给"填个 http 地址就能用"的场景）
+
+```
+真实地址  http://192.168.2.158:4096
+   ↓ base64url（无填充）
+路径段    aHR0cDovLzE5Mi4xNjguMi4xNTg6NDA5Ng
+   ↓
+请求      https://反代/oc/aHR0cDovLzE5Mi4xNjguMi4xNTg6NDA5Ng/api/info
+```
+
+反代**不查表、不登录、不持凭据**，只把路径还原成目标地址后转发；
+浏览器带来的 `Authorization: Basic …` 原样透传。PWA 侧无需感知：「我的」页填好
+后端服务器地址（同一地址即账户服务器）后，后端地址仍填真实地址，
+由传输层（`pwa/src/api/transport.ts`）按反代模式自动包装。
+
+### 准入策略 `OC_TARGET_POLICY`
+
+地址式转发意味着"任何能访问反代的人都能借它访问反代所在的网络"（SSRF 面）：
+
+| 值 | 行为 |
+|---|---|
+| `any`（默认） | 允许任意 http(s) 目标 |
+| `private` | 仅允许内网/回环地址（主机名须解析到内网）——**公网暴露时用这个** |
+| `off` | 禁用地址式，只认静态名与后端 id |
+
+### 三种"目标地址放哪"的取舍
+
+| 方式 | 优点 | 代价 |
+|---|---|---|
+| **路径带 base64url 地址**（采用） | 无需登录/同步；客户端自持凭据，随时可连新机器 | SSRF 面（用 `OC_TARGET_POLICY` 收敛）；凭据在浏览器 |
+| **路径带后端 id**（采用） | 凭据不出服务端；只能连已登记的后端，天然防 SSRF | 必须先登录并同步配置 |
+| 自定义 Header（如 `X-Opencode-Target`） | 地址不落在访问日志的路径里 | 每次请求多一次 CORS 预检；凭据同样在浏览器 |
+
+前两种都已实现；第三种没有额外价值（地址式已覆盖同一需求，且不产生预检开销）。
+
+### 静态配置
 
 ```bash
 ocode-server \
-  --opencode http://127.0.0.1:4096 \            # 默认上游，对应 /api/*
-  --upstream nuc1=http://192.168.2.158:4096 \
-  --credential nuc1=opencode:123456 \
-  --upstream gpu=http://10.0.0.5:4096
+  --opencode http://127.0.0.1:4096 \            # 默认上游，对应 /oc/default
+  --upstream nuc1=http://192.168.2.158:4096 \   # 具名上游，对应 /oc/nuc1
+  --credential nuc1=opencode:123456 \            # 转发时注入 Basic 认证
 ```
 
-PWA 中添加后端时，后端地址填：
-
-| 后端地址 | 连到 |
-|---|---|
-| `https://你的域名/oc/default` | 默认上游（`--opencode`） |
-| `https://你的域名/oc/nuc1` | 名为 nuc1 的上游（凭据由反代注入） |
-| `https://你的域名/oc/gpu` | 名为 gpu 的上游 |
-| `http://192.168.x.x:4096` | 直连（不经反代，需目标放行 CORS） |
-
-**为什么这样能连到任意 opencode**：浏览器始终只与你的域名同源，
-CORS / 混合内容 / Private Network Access 三者均不参与，由服务端代为转发
-（服务端到上游是普通 http 请求，不受浏览器策略约束）。
+也可用环境变量（逗号分隔）：`UPSTREAMS="nuc1=...,gpu=..."`、`CREDENTIALS="nuc1=opencode:123456"`。
 
 上游清单：`GET /__upstreams`（返回 name / url / path，**不含凭据**）。
-未配置的具名上游返回 502 `unknown upstream`。
-
-> 若上游由用户自己管理（多用户场景），服务端也可按 `/oc/<后端id>` 查
-> `backend_configs`（云同步推来的 url + 凭据）转发，同样无需浏览器持有密码。
 
 ## 健康检查
 

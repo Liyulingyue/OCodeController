@@ -6,6 +6,7 @@ import { NavLink, useNavigate } from 'react-router';
 import { useMediaQuery, DESKTOP_QUERY } from './useMediaQuery';
 import SessionsPage from '../pages/SessionsPage';
 import BackendsPage from '../pages/BackendsPage';
+import { useAuth } from '../stores/auth';
 
 export type Section = 'sessions' | 'backends' | 'account';
 
@@ -40,19 +41,33 @@ function SectionSwitcher({ current }: { current: Section }) {
     </div>
   );
 }
-/** 桌面端左栏：当前分区的列表（账号分区内是快捷入口） */
+/** 桌面端左栏：当前分区的列表（账号分区内是账户/服务器概览） */
 function MasterPane({ section }: { section: Section }) {
   if (section === 'sessions') return <SessionsPage />;
   if (section === 'backends') return <BackendsPage />;
+  return <AccountSummary />;
+}
+
+/** 账号分区的左栏概览：设置与登录已合并到右栏，这里只做状态提示 */
+function AccountSummary() {
+  const serverUrl = useAuth((s) => s.serverUrl);
+  const user = useAuth((s) => s.user);
+  const token = useAuth((s) => s.token);
   return (
-    <div className="p-3">
-      <NavLink
-        to="/settings"
-        className="flex items-center justify-between rounded-lg border border-line-light bg-surface px-3 py-2.5 text-sm"
-      >
-        <span>设置</span>
-        <span className="text-muted">›</span>
-      </NavLink>
+    <div className="space-y-2 p-3">
+      <div className="rounded-lg border border-line-light bg-surface px-3 py-2.5">
+        <p className="text-[11px] text-muted">后端服务器</p>
+        <p className="mt-0.5 truncate text-xs text-secondary">{serverUrl || '未配置'}</p>
+      </div>
+      <div className="rounded-lg border border-line-light bg-surface px-3 py-2.5">
+        <p className="text-[11px] text-muted">登录状态</p>
+        <p className="mt-0.5 text-xs text-secondary">
+          {token ? user?.username || '已登录' : '未登录'}
+        </p>
+      </div>
+      <p className="px-1 text-[11px] leading-relaxed text-muted">
+        在右侧进行登录、云同步与外观设置。
+      </p>
     </div>
   );
 }

@@ -17,7 +17,7 @@ export default function BackendFormPage() {
   const detachBackend = useSessions((s) => s.detachBackend);
   const existing = useBackends((s) => s.backends.find((b) => b.id === id));
   const accountServerUrl = useAuth((s) => s.serverUrl);
-  const proxyUrl = useSettings((s) => s.proxyUrl);
+  const proxyMode = useSettings((s) => s.proxyMode);
 
   const [url, setUrl] = useState(existing?.url ?? '');
   const [username, setUsername] = useState(existing?.username ?? 'opencode');
@@ -119,33 +119,20 @@ export default function BackendFormPage() {
         )}
         <label className="block">
           <span className="mb-1 block text-xs text-secondary">后端地址</span>
-          <div className="flex gap-2">
-            <input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://opencode.example.com 或 http://192.168.x.x:4096"
-              className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2.5 text-sm outline-none focus:border-accent"
-              inputMode="url"
-            />
-            {proxyUrl && (
-              <button
-                type="button"
-                onClick={() => {
-                  // 反代前缀 /oc/ 与账户 API 的 /api/ 严格分离，职责不混淆
-                  setUrl(`${proxyUrl.replace(/\/+$/, '')}/oc/default`);
-                  if (!notes) setNotes('经反代');
-                  setTestState('idle');
-                  setTestMsg('');
-                }}
-                className="shrink-0 rounded-lg border border-accent px-3 text-xs text-accent"
-              >
-                使用反代地址
-              </button>
-            )}
-          </div>
-          {proxyUrl && (
-            <p className="mt-1 text-[11px] text-muted">
-              反代地址：{proxyUrl}
+          <input
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="http://192.168.x.x:4096 或 https://opencode.example.com"
+            className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm outline-none focus:border-accent"
+            inputMode="url"
+          />
+          {accountServerUrl && (
+            <p className="mt-1 text-[11px] leading-relaxed text-muted">
+              后端服务器 <span className="text-secondary">{accountServerUrl}</span>
+              {proxyMode === 'always'
+                ? '：所有请求都经它转发。'
+                : '：https 页面访问 http 后端时会自动经它转发（http 后端也能用）。'}
+              填真实地址即可，无需手写 /oc/…
             </p>
           )}
         </label>
@@ -196,7 +183,8 @@ export default function BackendFormPage() {
         {error && <p className="text-xs text-unread">{error}</p>}
         <p className="text-[11px] leading-relaxed text-muted">
           提示：HTTPS 部署的 PWA 无法直连 http:// 地址（浏览器 Mixed Content 拦截）。
-          若后端为 HTTP，请为其配置 TLS（如 Caddy 反代一行配置），或在纯 http 环境下访问本应用。
+          在「我的 → 后端服务器」填好服务器地址后，http 后端会自动经它转发；
+          若没有后端服务器，则需为 opencode 配置 TLS（如 Caddy 反代一行配置）。
         </p>
       </div>
 
