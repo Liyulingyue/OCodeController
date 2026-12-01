@@ -39,6 +39,29 @@ export interface SseConnection {
 
 const RECONNECT_DELAY_MS = 3000;
 
+/**
+ * v2 事件流按类型订阅：只接收客户端真正消费的事件。
+ * 服务端不支持按会话过滤（其它会话的事件也会下发），但类型噪声可以省掉——
+ * 例如 session.instructions.updated（携带大 blob）、project.updated、session.step.* 等。
+ */
+const SUBSCRIBED_TYPES = [
+  'session.status',
+  'session.idle',
+  'session.execution.started',
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.execution.interrupted',
+  'session.retry.scheduled',
+  'session.text.started',
+  'session.text.delta',
+  'session.text.ended',
+  'session.reasoning.started',
+  'session.reasoning.delta',
+  'session.reasoning.ended',
+  'permission.asked',
+  'permission.replied',
+];
+
 // ---- v1 归一化 ----
 
 function normalizeV1(raw: { type?: string; properties?: Record<string, unknown> }, expected: string | undefined): AppSseEvent | null {
@@ -150,9 +173,11 @@ export async function connectEventStream(
     }
   }
   const normalize = protocol === 'v2' ? normalizeV2 : normalizeV1;
+  // 数组型 query 参数需重复传（types=a&types=b），逗号分隔服务端无法解析
+  const typesParam = SUBSCRIBED_TYPES.map((t) => `types=${encodeURIComponent(t)}`).join('&');
   const url =
     protocol === 'v2'
-      ? `${baseUrl(backend.url)}/api/event`
+      ? `${baseUrl(backend.url)}/api/event?${typesParam}`
       : `${baseUrl(backend.url)}/event?directory=${encodeURIComponent(directory)}`;
 
   (async () => {

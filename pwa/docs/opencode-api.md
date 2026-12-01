@@ -108,6 +108,11 @@ cursor 是 base64url 的 `{id, order, direction}`，`direction` 相对 **`order`
 | `permission.asked` | `{id, sessionID, action, resources[], save?}` | permission（事件已带 ID，可直接用） |
 | `permission.replied` | `{sessionID, requestID, reply}` | permission-replied（关闭本地审批面板） |
 
+> 💡 **SSE 可以按类型订阅**：`GET /api/event?types=a&types=b`（**数组参数必须重复传**，逗号分隔无效）。
+> 客户端只订阅自己消费的类型，省掉类型噪声（`session.instructions.updated` 带大 blob、
+> `project.updated`、`session.step.*`、`session.inbox.*`、`session.usage.*` 等）。
+> 但**服务端不支持按会话过滤**——其它会话的事件也会下发，这部分流量无法避免。
+
 > 💡 **实测结论（对真实 v2.4.3 服务端）**：
 > - **耗时主要在思考阶段**（`session.reasoning.delta`），正文往往只有一两个 delta。
 >   不处理 reasoning 流 → 表现为十几秒"思考中…"后文字突然出现（这正是 legacy 的"卡住"观感）。
