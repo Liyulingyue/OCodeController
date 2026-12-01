@@ -22,6 +22,8 @@ interface V2SessionInfo {
   id: string;
   title?: string;
   parentID?: string;
+  agent?: string;
+  outcome?: string;
   time: { created: number; updated: number };
   location?: { directory?: string };
 }
@@ -244,13 +246,19 @@ export const clientV2: ProtocolClient = {
     return { protocol: 'v2', version: info.version };
   },
 
-  async listSessions(backend): Promise<OpenCodeSession[]> {
-    const res = await v2Fetch(backend, '/api/session?limit=100');
+  async listSessions(backend, opts?: { parentID?: string; limit?: number }): Promise<OpenCodeSession[]> {
+    const params = new URLSearchParams();
+    params.set('limit', String(opts?.limit ?? 100));
+    // 子会话（agent 派生的子代理）用 parentID 过滤
+    if (opts?.parentID) params.set('parentID', opts.parentID);
+    const res = await v2Fetch(backend, `/api/session?${params.toString()}`);
     const page = (await res.json()) as V2Page<V2SessionInfo[]>;
     return (page.data ?? []).map((s) => ({
       id: s.id,
       title: s.title || '未命名会话',
       directory: s.location?.directory ?? '',
+      agent: s.agent,
+      outcome: s.outcome,
       time: { created: s.time?.created ?? 0, updated: s.time?.updated ?? 0 },
     }));
   },

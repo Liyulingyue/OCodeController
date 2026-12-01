@@ -27,8 +27,12 @@ export const opencodeApi = {
     return c.health(backend);
   },
 
-  listSessions(backend: BackendRef): Promise<OpenCodeSession[]> {
-    return client(backend).then((c) => c.listSessions(backend));
+  /** 列出远程会话；传 parentID 则只返回该会话的子会话（agent 派生的子代理） */
+  listSessions(
+    backend: BackendRef,
+    opts?: { parentID?: string; limit?: number },
+  ): Promise<OpenCodeSession[]> {
+    return client(backend).then((c) => c.listSessions(backend, opts));
   },
 
   listModels(backend: BackendRef, directory: string): Promise<OpenCodeProviderModel[]> {

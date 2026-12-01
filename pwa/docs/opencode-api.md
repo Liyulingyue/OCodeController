@@ -40,7 +40,8 @@
 | 方法 | 路径 | 用途 | 备注 |
 |---|---|---|---|
 | GET | `/api/info` | 连通/握手 | `{version, pid, hostname?, urls, paths}`；启动期 503+retry-after |
-| GET | `/api/session` | 列会话 | query: limit(默认50)/order/search/cursor；`directory` 现为**过滤器**非位置 |
+| GET | `/api/session` | 列会话 | query: limit(默认50)/order/search/cursor/**parentID**；`directory` 现为**过滤器**非位置；响应 `{data:[…], cursor}` |
+| GET | `/api/session?parentID=<id>` | **列子会话** | agent 派生的子代理会话（v2 特性），带 `agent`、`outcome` 字段 |
 | GET | `/api/model` | 模型列表 | `{location, data: Model.Info[]}`；`Model.Info` 含 `id`/`modelID`/`providerID` |
 | GET | `/api/model/default` | 默认模型 | `{location, data: Model.Info \| null}` |
 | POST | `/api/session` | 建会话 | body `{title?, model?, location: {directory}, permissions?...}` → `{data}` |

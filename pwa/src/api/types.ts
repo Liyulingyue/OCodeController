@@ -15,6 +15,10 @@ export interface OpenCodeSession {
   parentID?: string;
   title: string;
   version?: string;
+  /** v2：执行该会话的 agent（如 explore / build） */
+  agent?: string;
+  /** v2：本轮执行结果：succeeded / failed / interrupted */
+  outcome?: string;
   time: { created: number; updated: number };
 }
 

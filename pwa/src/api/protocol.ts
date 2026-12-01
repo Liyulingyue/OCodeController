@@ -41,7 +41,10 @@ export interface ProtocolClient {
   /** 该协议下"更早历史"对应的 cursor 取法 */
   readonly olderCursor: OlderCursorPicker;
   health(backend: BackendRef): Promise<HealthResult>;
-  listSessions(backend: BackendRef): Promise<OpenCodeSession[]>;
+  listSessions(
+    backend: BackendRef,
+    opts?: { parentID?: string; limit?: number },
+  ): Promise<OpenCodeSession[]>;
   listModels(backend: BackendRef, directory: string): Promise<OpenCodeProviderModel[]>;
   createSession(
     backend: BackendRef,

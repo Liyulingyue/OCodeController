@@ -67,7 +67,8 @@ export const clientV1: ProtocolClient = {
     return { protocol: 'v1' };
   },
 
-  async listSessions(backend: BackendRef): Promise<OpenCodeSession[]> {
+  async listSessions(backend: BackendRef, _opts?: { parentID?: string; limit?: number }): Promise<OpenCodeSession[]> {
+    // v1 是平铺列表，没有父子层级（parentID 不受支持）
     const res = await v1Fetch(backend, '/experimental/session');
     const list = (await res.json()) as OpenCodeSession[];
     return list.map((s) => ({
