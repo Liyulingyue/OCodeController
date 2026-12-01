@@ -17,6 +17,7 @@ npm run build    # 产物在 pwa/dist（含 Service Worker 与 manifest）
   新版后端从非 localhost 源访问时需 `opencode serve --cors <PWA 源>` 开放跨域。
 - 账户与云同步默认使用 `https://ocodecontroller.liyulingyue.com`（`OCodeControllerBackend/` 为其服务端）。
 - API 契约与 legacy 踩坑记录见 [pwa/docs/opencode-api.md](pwa/docs/opencode-api.md)。
+- **部署指南见 [pwa/docs/deploy.md](pwa/docs/deploy.md)**（本地开发 / 局域网 / 生产同源反代 / 故障排查）。
 
 ---
 
