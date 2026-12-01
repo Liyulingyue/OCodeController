@@ -60,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut app = Router::new()
         .route("/health", get(health))
+        .route("/__upstreams", get(upstreams))
         .merge(routes::account::router())
         .fallback(fallback)
         .layer(TraceLayer::new_for_http())
@@ -113,6 +114,22 @@ async fn health() -> impl IntoResponse {
     (StatusCode::OK, axum::Json(serde_json::json!({ "status": "ok" })))
 }
 
+/// 可用上游清单：PWA 可据此提示"后端地址"怎么填
+async fn upstreams(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> impl IntoResponse {
+    let mut list: Vec<serde_json::Value> = state
+        .config
+        .upstream_map()
+        .into_iter()
+        .map(|(name, url)| serde_json::json!({ "name": name, "url": url, "path": format!("/oc/{name}") }))
+        .collect();
+    if let Some(default) = state.config.opencode_base() {
+        list.push(serde_json::json!({ "name": "default", "url": default, "path": "" }));
+    }
+    (StatusCode::OK, axum::Json(list))
+}
+
 /// 未匹配到显式路由的请求：
 /// - opencode 的 API 路径 → 转发上游
 /// - 其它 → PWA 静态文件（若配置了静态目录），未知路径回退 index.html（SPA 路由）
@@ -120,6 +137,10 @@ async fn health() -> impl IntoResponse {
 /// v2 的端点全部在 /api/ 下；v1（旧版 opencode）在裸路径上，故单独列出。
 fn is_opencode_path(path: &str) -> bool {
     if path.starts_with("/api/") {
+        return true;
+    }
+    // 具名上游前缀 /oc/<name>/...
+    if path.starts_with("/oc/") {
         return true;
     }
     // v1 遗留路径：/session*, /event, /provider, /global/*, /find/*, /file, /experimental/*

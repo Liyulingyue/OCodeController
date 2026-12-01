@@ -18,20 +18,43 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
 }
 
 pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response {
-    let Some(base) = state.config.opencode_base() else {
-        return (
-            StatusCode::BAD_GATEWAY,
-            axum::Json(serde_json::json!({ "detail": "opencode upstream not configured" })),
-        )
-            .into_response();
-    };
-
     let method = req.method().clone();
     let path_and_query = req
         .uri()
         .path_and_query()
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
+
+    // /oc/<name>/... → 路由到具名上游；其余 → 默认上游
+    let (base, path_and_query) = match state.config.resolve_upstream(&path_and_query) {
+        Some((base, tail)) => {
+            let tail = if tail.is_empty() { "/".to_string() } else { format!("/{tail}") };
+            let q = path_and_query
+                .split_once('?')
+                .map(|(_, q)| format!("?{q}"))
+                .unwrap_or_default();
+            (base, format!("{tail}{q}"))
+        }
+        None if path_and_query.starts_with("/oc/") => {
+            // 具名上游未配置 → 明确报错，不静默落到默认上游
+            return (
+                StatusCode::BAD_GATEWAY,
+                axum::Json(serde_json::json!({ "detail": "unknown upstream" })),
+            )
+                .into_response();
+        }
+        None => match state.config.opencode_base() {
+            Some(base) => (base, path_and_query),
+            None => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    axum::Json(serde_json::json!({ "detail": "opencode upstream not configured" })),
+                )
+                    .into_response();
+            }
+        },
+    };
+
     let target = format!("{base}{path_and_query}");
 
     let (parts, body) = req.into_parts();

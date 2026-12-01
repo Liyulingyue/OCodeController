@@ -23,6 +23,11 @@ pub struct Config {
     #[arg(long, env = "OPENCODE_URL")]
     pub opencode: Option<String>,
 
+    /// 具名上游：name=url，可重复传。PWA 中后端地址填 https://域名/oc/<name> 即可
+    /// 连到对应的 opencode（浏览器始终同源，不触发 CORS / 混合内容 / PNA）。
+    #[arg(long = "upstream", value_name = "NAME=URL")]
+    pub upstreams: Vec<String>,
+
     /// TLS 证书（PEM）
     #[arg(long, env = "TLS_CERT")]
     pub tls_cert: Option<PathBuf>,
@@ -58,6 +63,37 @@ impl Config {
         self.opencode
             .as_ref()
             .map(|u| u.trim_end_matches('/').to_string())
+    }
+
+    /// 具名上游表：name → base url
+    pub fn upstream_map(&self) -> Vec<(String, String)> {
+        self.upstreams
+            .iter()
+            .filter_map(|entry| {
+                let (name, url) = entry.split_once('=')?;
+                let url = url.trim().trim_end_matches('/');
+                if name.trim().is_empty() || url.is_empty() {
+                    None
+                } else {
+                    Some((name.trim().to_string(), url.to_string()))
+                }
+            })
+            .collect()
+    }
+
+    /// 从 /oc/<name>/... 中解析出上游 base url 与剩余路径
+    pub fn resolve_upstream(&self, path: &str) -> Option<(String, String)> {
+        let rest = path.strip_prefix("/oc/")?;
+        let (name, tail) = match rest.split_once('/') {
+            Some((n, t)) => (n, t),
+            None => (rest, ""),
+        };
+        let base = self
+            .upstream_map()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, u)| u)?;
+        Some((base, tail.to_string()))
     }
 
     pub fn cors_origin_list(&self) -> Vec<String> {
