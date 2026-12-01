@@ -102,6 +102,34 @@ docker compose up -d          # 容器内 8111 → 主机 16081
 再由同一个反代（或既有反代）以 https 暴露，例如 `ocodecontroller.yourdomain.com`。
 PWA 的账户服务器地址可在「我的 → 账户服务器」里修改（默认 `https://ocodecontroller.liyulingyue.com`）。
 
+## 容器管理（暂不实现）
+
+容器/远程环境管理属于**后端事务性能力**，不是纯前端能做的事，因此不在 PWA v1 范围内。
+
+后端现状（`OCodeControllerBackend/app/routers/containers.py`）：
+
+| 端点 | 事务内容 |
+|---|---|
+| `POST /api/containers` | 校验套餐额度（free 0 / member 1 / vip 5）→ 分配端口对 → 生成凭据 → **只写库**（status=stopped，不建容器） |
+| `POST /api/containers/{id}/start` | 重新生成凭据 → `docker run -d -p {port}:4096 -p {port+1}:8080` → 回写 container_id/凭据/URL → status=running（异常则 failed） |
+| `POST /api/containers/{id}/stop` | `docker stop` + `docker rm` |
+| `DELETE /api/containers/{id}` | stop → rm → 删记录 |
+
+**为什么必须捆绑后端**：
+
+1. 事务链跨 DB 记录、Docker 实际容器、凭据轮换、状态机（stopped→starting→running/failed），
+   前端既无法编排也无法获知真实状态。
+2. 容器化 opencode 的地址是 `http://{SERVER_HOST}:{随机端口}`（明文 http）。
+   原生 App 访问它不受限，但 **HTTPS 的 PWA 会被混合内容拦截**。
+
+**若将来要实现，后端需先补一条按容器反代的路由**（浏览器只看到同源 https）：
+
+```
+/api/proxy/{containerId}/*   →   http://127.0.0.1:{port}/*
+```
+
+补齐后，PWA 侧只需新增一个"远程环境"页调用既有 `/api/containers` 系列端点即可。
+
 ## 场景速查
 
 | PWA 访问 | 后端地址 | 结果 |
