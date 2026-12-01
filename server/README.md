@@ -1,0 +1,119 @@
+# ocode-server
+
+OCodeController 后端：**一个可执行文件**同时承担三件事。
+
+```
+ocode-server
+├── /api/auth/*, /api/devices, /api/configs, /api/sessions, /api/sync → 账户 API
+├── /api/*  (其余路径)                                                → 转发 opencode
+├── /                                                            → PWA 静态文件
+└── /health                                                        → {"status":"ok"}
+```
+
+替代旧的 `OCodeControllerBackend/`（Python + FastAPI + SQLAlchemy + Docker），
+不再需要 Python 运行时、虚拟环境、pip 依赖或 docker-compose。
+
+## 为什么这样切分路径
+
+opencode v2 的全部 API 都在 `/api/` 下（`/api/session`、`/api/event`、`/api/model`…），
+而账户 API 原本也在 `/api/` 下（`/api/auth`、`/api/sync`）。两者路径不重叠，
+因此：
+
+- **显式注册的账户路由优先**（`/api/sync` → 账户 API）
+- **未匹配到的 `/api/*` 落到 fallback** → 转发 opencode
+
+于是 **PWA 侧零改动**：账户服务器地址与后端地址都填同一个 `https://你的域名`。
+
+## 构建
+
+```bash
+cd server
+cargo build --release        # 产物 target/release/ocode-server
+cargo test                   # 单元测试
+```
+
+需要 Rust 1.75+（`rustup`）。SQLite 由 `rusqlite` 的 `bundled` 特性静态编译进二进制，
+**无系统依赖**。
+
+## 运行
+
+```bash
+# 最简：只做账户 API
+./ocode-server --db ./data/ocode.db
+
+# 完整：账户 API + PWA 托管 + opencode 反代
+./ocode-server \
+  --listen 0.0.0.0:8080 \
+  --db ./data/ocode.db \
+  --static ../pwa/dist \
+  --opencode http://127.0.0.1:4096
+```
+
+### 参数
+
+| 参数 | 环境变量 | 默认 | 说明 |
+|---|---|---|---|
+| `--listen` | `LISTEN` | `0.0.0.0:8080` | 监听地址 |
+| `--db` | `DATABASE_PATH` | `./data/ocode.db` | SQLite 路径 |
+| `--static` | `STATIC_DIR` | 无 | PWA 静态目录（`pwa/dist`） |
+| `--opencode` | `OPENCODE_URL` | 无 | opencode 上游（启用反代） |
+| `--tls-cert` / `--tls-key` | `TLS_CERT` / `TLS_KEY` | 无 | 内置 TLS（rustls），两者需同时提供 |
+| `--secret-key` | `SECRET_KEY` | `your-secret-key-change-in-production` | JWT 密钥，**务必修改** |
+| `--token-expire-minutes` | `ACCESS_TOKEN_EXPIRE_MINUTES` | `10080` | 令牌有效期（7 天） |
+| `--redeem-member` / `--redeem-vip` | `REDEEM_MEMBER` / `REDEEM_VIP` | `MEMBER2025` / `VIP2025` | 兑换码 |
+| `--cors-origins` | `CORS_ORIGINS` | `*` | 允许的跨域来源（逗号分隔） |
+
+也支持 `.env` 文件（参考 `.env.example`）。
+
+## 与旧 Python 版的关系
+
+- **API 契约完全一致**：路径、请求/响应体、错误文案（`Username already exists`、
+  `Incorrect username or password`、`Could not validate credentials`、`请输入兑换码`、
+  `兑换码无效`、`已经是 {plan} 用户` …）逐字对齐，PWA 客户端无需任何改动。
+- **数据可复用**：直接指向旧的 `opencode_harmony.db` 即可继续使用（表结构一致，
+  `CREATE TABLE IF NOT EXISTS` 不会改动已有表）。口令散列沿用 **bcrypt cost 12**，
+  旧用户的密码继续有效。
+- **容器管理已移除**：不再有 Docker 编排相关代码与端点。
+
+## 部署形态
+
+```bash
+# 单机：拷二进制 + dist 目录
+scp server/target/release/ocode-server user@host:/usr/local/bin/
+scp -r pwa/dist user@host:/srv/ocode-pwa
+
+# systemd
+[Unit]
+Description=OCodeController Server
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/ocode-server --db /var/lib/ocode/ocode.db --static /srv/ocode-pwa --opencode http://127.0.0.1:4096
+Environment=SECRET_KEY=<your-secret>
+Environment=STATIC_DIR=/srv/ocode-pwa
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+TLS 建议交给 Caddy/Nginx（证书自动续期）；也可直接用 `--tls-cert/--tls-key` 内置 rustls。
+
+## 与 opencode 一起跑（推荐）
+
+```bash
+opencode serve --port 4096        # 或 opencode service set remote true（公网隧道）
+ocode-server --opencode http://127.0.0.1:4096 --static ../pwa/dist
+```
+
+PWA 中两个地址都填 PWA 自身的地址：
+- 账户服务器地址 → `https://你的域名`
+- 后端地址 → `https://你的域名`
+
+这样页面、账户 API、opencode API 三者同源，无 CORS、无混合内容。
+
+## 健康检查
+
+```bash
+curl http://127.0.0.1:8080/health     # {"status":"ok"}
+```

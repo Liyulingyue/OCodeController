@@ -1,0 +1,192 @@
+// ocode-server：账户 API + PWA 静态托管 + opencode 反代（单二进制）
+mod auth;
+mod config;
+mod datetime;
+mod db;
+mod error;
+mod models;
+mod routes;
+mod static_files;
+
+use std::net::SocketAddr;
+
+use axum::extract::DefaultBodyLimit;
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use clap::Parser;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::trace::TraceLayer;
+
+use config::Config;
+use db::Db;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Config,
+    pub db: Db,
+    pub client: reqwest::Client,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // .env（若存在）加载到环境变量
+    let _ = dotenvy::dotenv();
+
+    // rustls 加密提供者（ring）必须在任何 TLS 使用前装入进程默认位置
+    if rustls::crypto::ring::default_provider().install_default().is_err() {
+        tracing::warn!("rustls 加密提供者已安装过，继续");
+    }
+
+    let config = Config::parse();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let db = Db::open(&config.db)?;
+
+    // 关闭自动解压：响应原样透传（含 content-encoding），SSE 才不会被破坏
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(600))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .build()?;
+
+    let state = AppState { config: config.clone(), db, client };
+
+    let mut app = Router::new()
+        .route("/health", get(health))
+        .merge(routes::account::router())
+        .fallback(fallback)
+        .layer(TraceLayer::new_for_http())
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(cors_layer(&config));
+
+    if let Some(dir) = config.static_dir.clone() {
+        if !dir.exists() {
+            tracing::warn!(dir = %dir.display(), "静态目录不存在，PWA 托管已禁用");
+        } else {
+            tracing::info!(dir = %dir.display(), "已启用 PWA 静态托管");
+        }
+    }
+
+    let app = app.with_state(state);
+
+    let addr = config.listen;
+    tracing::info!(
+        listen = %addr,
+        db = %config.db.display(),
+        static = ?config.static_dir,
+        opencode = ?config.opencode,
+        "ocode-server 启动"
+    );
+
+    match (&config.tls_cert, &config.tls_key) {
+        (Some(cert), Some(key)) => {
+            use axum_server::tls_rustls::RustlsConfig;
+            let tls = RustlsConfig::from_pem_file(cert, key).await?;
+            tracing::info!("已启用 TLS");
+            axum_server::bind_rustls(addr, tls)
+                .serve(app.into_make_service())
+                .await?;
+        }
+        (None, None) => {
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            axum::serve(listener, app.into_make_service())
+                .with_graceful_shutdown(shutdown_signal())
+                .await?;
+        }
+        _ => {
+            tracing::error!("--tls-cert 与 --tls-key 必须同时提供");
+            std::process::exit(1);
+        }
+    }
+
+    Ok(())
+}
+
+async fn health() -> impl IntoResponse {
+    (StatusCode::OK, axum::Json(serde_json::json!({ "status": "ok" })))
+}
+
+/// 未匹配到显式路由的请求：
+/// - opencode 的 API 路径 → 转发上游
+/// - 其它 → PWA 静态文件（若配置了静态目录），未知路径回退 index.html（SPA 路由）
+///
+/// v2 的端点全部在 /api/ 下；v1（旧版 opencode）在裸路径上，故单独列出。
+fn is_opencode_path(path: &str) -> bool {
+    if path.starts_with("/api/") {
+        return true;
+    }
+    // v1 遗留路径：/session*, /event, /provider, /global/*, /find/*, /file, /experimental/*
+    const V1_PREFIXES: &[&str] = &[
+        "/session", "/event", "/provider", "/global/", "/find/", "/file", "/experimental/",
+    ];
+    V1_PREFIXES.iter().any(|p| path == *p || path.starts_with(p))
+}
+
+async fn fallback(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    req: axum::extract::Request,
+) -> Response {
+    let path = req.uri().path().to_string();
+    if is_opencode_path(&path) {
+        return routes::proxy::proxy_to_opencode(state, req).await;
+    }
+    match &state.config.static_dir {
+        Some(dir) if dir.exists() => {
+            static_files::serve_static(dir.clone(), req.uri().clone()).await
+        }
+        _ => (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({ "detail": "Not Found" })),
+        )
+            .into_response(),
+    }
+}
+
+/// CORS：与旧版一致（回显来源 + 允许凭据）
+fn cors_layer(config: &Config) -> CorsLayer {
+    let origins = config.cors_origin_list();
+    let layer = CorsLayer::new()
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::PATCH, Method::OPTIONS])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        .allow_credentials(true)
+        .max_age(std::time::Duration::from_secs(600));
+    if origins.iter().any(|o| o == "*") {
+        // 回显任意来源（与 Python 版 allow_origins=["*"] + credentials 的行为一致）
+        layer.allow_origin(AllowOrigin::predicate(|_origin, _req| true))
+    } else {
+        let headers: Vec<HeaderValue> = origins
+            .iter()
+            .filter_map(|o| HeaderValue::from_str(o).ok())
+            .collect();
+        layer.allow_origin(headers)
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("收到退出信号，正在关闭");
+}
