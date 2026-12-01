@@ -59,14 +59,8 @@ export default function MessageView({ message }: { message: DisplayMessage }) {
           </div>
         </div>
       ) : (
-        <div className="flex w-full items-start gap-2">
-          <div
-            className="mt-2 flex h-9 w-9 shrink-0 items-center justify-center rounded bg-accent text-xs font-bold text-white"
-            aria-hidden
-          >
-            AI
-          </div>
-          <div className="max-w-[82%] min-w-0 flex-1">
+        <div className="flex w-full items-start">
+          <div className="max-w-[92%] min-w-0 flex-1">
             {message.isLoading ? (
               <div className="rounded-2xl rounded-tl-sm bg-surface px-3 py-2.5">
                 <div className="flex items-center gap-1.5 text-[13px] text-secondary">

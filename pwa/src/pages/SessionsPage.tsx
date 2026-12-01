@@ -47,7 +47,6 @@ export default function SessionsPage() {
         <ul className="space-y-2 p-3">
           {sessions.map((s) => {
             const backend = backends.find((b) => b.id === s.backendId);
-            const initial = (s.title || '?').trim().charAt(0).toUpperCase();
             return (
               <li key={s.id}>
                 <div
@@ -57,19 +56,15 @@ export default function SessionsPage() {
                   onClick={() => openSession(s.id)}
                   onKeyDown={(e) => e.key === 'Enter' && openSession(s.id)}
                 >
-                  <div className="relative shrink-0">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-accent/15 text-sm font-semibold text-accent">
-                      {initial}
-                    </div>
-                    {s.isWorking && (
-                      <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-surface bg-working" />
-                    )}
-                    {!s.isWorking && s.unreadCount > 0 && (
-                      <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-surface bg-unread" />
-                    )}
-                  </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
+                      {(s.isWorking || s.unreadCount > 0) && (
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            s.isWorking ? 'bg-working' : 'bg-unread'
+                          }`}
+                        />
+                      )}
                       <span className="truncate text-[15px] font-medium">{s.title || '未命名会话'}</span>
                       {s.hasDraft && (
                         <span className="shrink-0 rounded bg-line-light px-1.5 py-0.5 text-[10px] text-secondary">
