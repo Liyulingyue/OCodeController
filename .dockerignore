@@ -1,0 +1,18 @@
+# 构建上下文只需要 pwa/ 与 server/
+.git
+.gitignore
+.zcode
+references
+legacy
+.opencode
+
+# 各语言的构建产物
+**/node_modules
+**/dist
+**/target
+**/*.tsbuildinfo
+
+# 运行时产物与本地配置
+**/data
+**/*.db
+**/.env

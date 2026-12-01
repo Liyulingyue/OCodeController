@@ -34,6 +34,9 @@ node_modules/
 # Local configuration
 local.properties
 signing.properties
+.env
+.env.*
+!.env.example
 
 # ArkUI-X Android artifacts
 .arkui-x/android/.gradle/

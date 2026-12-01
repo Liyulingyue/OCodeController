@@ -14,6 +14,8 @@ interface SettingsState {
   historyLoadMode: HistoryLoadMode;
   displayUsername: string;
   recentPaths: string[];
+  /** 反代服务地址（如 https://ocode.example.com）：所有 opencode 流量经此转发，解决 http/https 问题 */
+  proxyUrl: string;
   setTheme: (theme: string) => void;
   setDarkMode: (mode: DarkMode) => void;
   setEnableMarkdown: (v: boolean) => void;
@@ -21,6 +23,7 @@ interface SettingsState {
   setHistoryLoadMode: (mode: HistoryLoadMode) => void;
   setDisplayUsername: (name: string) => void;
   addRecentPath: (path: string) => void;
+  setProxyUrl: (url: string) => void;
 }
 
 function systemPrefersDark(): boolean {
@@ -42,6 +45,7 @@ export const useSettings = create<SettingsState>()(
       historyLoadMode: 'all',
       displayUsername: 'User',
       recentPaths: [],
+      proxyUrl: '',
 
       setTheme: (theme) => { set({ theme }); applyTheme(); },
       setDarkMode: (darkMode) => { set({ darkMode }); applyTheme(); },
@@ -54,6 +58,7 @@ export const useSettings = create<SettingsState>()(
         const rest = get().recentPaths.filter((p) => p !== path);
         set({ recentPaths: [path, ...rest].slice(0, 10) });
       },
+      setProxyUrl: (proxyUrl) => set({ proxyUrl: proxyUrl.trim() }),
     }),
     { name: 'ocode-settings' },
   ),

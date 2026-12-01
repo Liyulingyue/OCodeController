@@ -114,12 +114,14 @@ PWA 中两个地址都填 PWA 自身的地址：
 
 ## 多上游：一个反代连多个 opencode
 
-`--upstream name=url` 可重复传，为每个 opencode 起个名字：
+`--upstream name=url` 可重复传，为每个 opencode 起一个名字；
+`--credential name=user:token` 可选，**转发时由服务端注入 Basic 认证，浏览器无需持有密码**：
 
 ```bash
 ocode-server \
-  --opencode http://127.0.0.1:4096 \       # 默认上游，对应 /api/*
+  --opencode http://127.0.0.1:4096 \            # 默认上游，对应 /api/*
   --upstream nuc1=http://192.168.2.158:4096 \
+  --credential nuc1=opencode:123456 \
   --upstream gpu=http://10.0.0.5:4096
 ```
 
@@ -128,17 +130,18 @@ PWA 中添加后端时，后端地址填：
 | 后端地址 | 连到 |
 |---|---|
 | `https://你的域名` | 默认上游（`--opencode`） |
-| `https://你的域名/oc/nuc1` | 名为 nuc1 的上游 |
+| `https://你的域名/oc/nuc1` | 名为 nuc1 的上游（凭据由反代注入） |
 | `https://你的域名/oc/gpu` | 名为 gpu 的上游 |
 
 **为什么这样能连到任意 opencode**：浏览器始终只与你的域名同源，
-CORS / 混合内容 / Private Network Access 三者都不参与；
-由服务端代为转发到各上游（服务端到上游是普通 http 请求，不受浏览器策略约束）。
+CORS / 混合内容 / Private Network Access 三者均不参与，由服务端代为转发
+（服务端到上游是普通 http 请求，不受浏览器策略约束）。
 
-可用上游清单：`GET /__upstreams`（返回 name / url / path）。
+上游清单：`GET /__upstreams`（返回 name / url / path，**不含凭据**）。
+未配置的具名上游返回 502 `unknown upstream`。
 
-> 前提是上游能被你的服务器访问到（内网地址要求服务器在内网，或用隧道/反代）。
-> 未配置的具名上游返回 502 `unknown upstream`。
+> 若上游由用户自己管理（多用户场景），服务端也可按 `/oc/<后端id>` 查
+> `backend_configs`（云同步推来的 url + 凭据）转发，同样无需浏览器持有密码。
 
 ## 健康检查
 

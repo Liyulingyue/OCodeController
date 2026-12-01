@@ -142,6 +142,26 @@ export default function SettingsPage() {
             className="w-full rounded-lg border border-line bg-page px-3 py-2.5 text-sm outline-none focus:border-accent"
           />
         </Section>
+
+        <Section title="反代服务">
+          <input
+            value={settings.proxyUrl}
+            onChange={(e) => settings.setProxyUrl(e.target.value)}
+            placeholder="https://ocode.example.com"
+            className="w-full rounded-lg border border-line bg-page px-3 py-2.5 text-sm outline-none focus:border-accent"
+            inputMode="url"
+          />
+          <p className="mt-2 text-[11px] leading-relaxed text-muted">
+            反代服务只负责流量转发与解决 http/https 问题。在「后端管理」新增后端时
+            点「使用反代地址」即可把后端指向它，浏览器只与反代同源通信。
+            {settings.proxyUrl && (
+              <>
+                <br />
+                当前：<span className="text-secondary">{settings.proxyUrl}</span>
+              </>
+            )}
+          </p>
+        </Section>
       </div>
     </div>
   );

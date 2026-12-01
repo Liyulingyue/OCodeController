@@ -1,0 +1,27 @@
+# 兼容 docker-compose v1（1.29）与 v2
+version: "3.7"
+
+services:
+  ocode-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ocode-server:latest
+    container_name: ocode-server
+    ports:
+      - "16082:16082"
+    volumes:
+      # SQLite 库：命名卷，容器重建不丢数据
+      - ocode-data:/data
+    # Linux 上 host.docker.internal 默认不存在，用 host-gateway 映射到宿主机
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # 生产环境务必改成随机密钥
+      SECRET_KEY: ${SECRET_KEY:-change-this-to-a-random-secret-key}
+      # 需要反代 opencode 时打开（compose v1 用 host.docker.internal，v2 用 host-gateway）
+      # OPENCODE_URL: http://host.docker.internal:4096
+    restart: unless-stopped
+
+volumes:
+  ocode-data:

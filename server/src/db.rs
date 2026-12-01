@@ -415,6 +415,31 @@ impl Db {
         Ok(row)
     }
 
+    /// 按 id 查后端配置（反代用：/oc/<id> → 该后端的地址与凭据）
+    /// 不限用户——反代是服务端级转发，配置来自用户云同步。
+    pub fn find_config_by_id(&self, id: &str) -> ApiResult<Option<ConfigRow>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, backend_url, username, auth_token, remark, is_active, updated_at
+             FROM backend_configs WHERE id = ?1",
+        )?;
+        let row = stmt
+            .query_row(params![id], |r| {
+                Ok(ConfigRow {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    backend_url: r.get(2)?,
+                    username: r.get(3)?,
+                    auth_token: r.get(4)?,
+                    remark: r.get(5)?,
+                    is_active: r.get::<_, i64>(6)? != 0,
+                    updated_at: parse_dt(r.get::<_, String>(7)?),
+                })
+            })
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn delete_config(&self, id: &str, user_id: &str) -> ApiResult<bool> {
         let conn = self.conn()?;
         let n = conn.execute(

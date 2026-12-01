@@ -28,6 +28,11 @@ pub struct Config {
     #[arg(long = "upstream", value_name = "NAME=URL")]
     pub upstreams: Vec<String>,
 
+    /// 上游凭据：name=user:token，可重复传。转发时注入 Basic 认证，
+    /// 浏览器无需（也不应）持有 opencode 密码。
+    #[arg(long = "credential", value_name = "NAME=USER:TOKEN")]
+    pub credentials: Vec<String>,
+
     /// TLS 证书（PEM）
     #[arg(long, env = "TLS_CERT")]
     pub tls_cert: Option<PathBuf>,
@@ -81,6 +86,23 @@ impl Config {
             .collect()
     }
 
+    /// 上游凭据表：name → (username, token)
+    pub fn credential_map(&self) -> Vec<(String, (String, String))> {
+        self.credentials
+            .iter()
+            .filter_map(|entry| {
+                let (name, cred) = entry.split_once('=')?;
+                let (user, token) = cred.split_once(':')?;
+                let name = name.trim();
+                if name.is_empty() || user.is_empty() || token.is_empty() {
+                    None
+                } else {
+                    Some((name.to_string(), (user.to_string(), token.to_string())))
+                }
+            })
+            .collect()
+    }
+
     /// 从 /oc/<name>/... 中解析出上游 base url 与剩余路径
     pub fn resolve_upstream(&self, path: &str) -> Option<(String, String)> {
         let rest = path.strip_prefix("/oc/")?;
@@ -94,6 +116,14 @@ impl Config {
             .find(|(n, _)| n == name)
             .map(|(_, u)| u)?;
         Some((base, tail.to_string()))
+    }
+
+    /// 取某个具名上游的凭据（配置了才有）
+    pub fn credential_for(&self, name: &str) -> Option<(String, String)> {
+        self.credential_map()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, c)| c)
     }
 
     pub fn cors_origin_list(&self) -> Vec<String> {

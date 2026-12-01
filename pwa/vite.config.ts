@@ -1,12 +1,30 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+/**
+ * zustand store 热替换会产生"双实例"：模块被替换后旧引用指向的 store 缺少新导出的方法，
+ * 表现为白屏（#root 为空）且难以定位。store 文件变更时直接整页刷新，根除这类问题。
+ */
+function fullReloadOnStoreChange(): Plugin {
+  return {
+    name: 'ocode-full-reload-on-store-change',
+    handleHotUpdate(ctx) {
+      if (/src[\\/]stores[\\/].+\.ts$/.test(ctx.file)) {
+        ctx.server.ws.send({ type: 'full-reload' });
+        return [];
+      }
+      return undefined;
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    fullReloadOnStoreChange(),
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
