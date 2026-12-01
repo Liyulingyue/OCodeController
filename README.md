@@ -1,90 +1,71 @@
-﻿# OCodeController
+# OCodeController
 
-> ⚠️ **鸿蒙原生版已冻结归档至 `legacy/`**（tag: `legacy-arkts-final`），仅作历史参考，不再维护。
-> 继任者是 **`pwa/` 目录下的 PWA 版本**（React + Vite + TS），功能对齐并启用 SSE 流式。冻结原因与决策记录见 git 历史与 `pwa/docs/`。
+OpenCode 的多后端远程控制客户端。**主线 = PWA 客户端 + Rust 单二进制后端**。
 
-## PWA 版本（当前主线）
+| 目录 | 说明 |
+|---|---|
+| `pwa/` | React 19 + Vite + TS 的 PWA 客户端（聊天 / 后端管理 / 账户云同步） |
+| `server/` | Rust 单二进制后端：账户 API + PWA 静态托管 + opencode 反代 |
+| `legacy/` | 已冻结归档（tag `legacy-arkts-final`）：鸿蒙 ArkTS 原生版 + 旧 Python/FastAPI 后端 |
 
-```bash
-cd pwa
-npm install
-npm run dev      # 开发，http://localhost:5173
-npm run build    # 产物在 pwa/dist（含 Service Worker 与 manifest）
+## 架构
+
+```
+浏览器 ──https──> ocode-server (Rust 单二进制)
+                    ├─ /api/auth|devices|configs|sessions|sync → 账户 API
+                    ├─ /api/* (其余)                            → 转发 opencode（SSE 逐块透传）
+                    └─ /                                          → PWA 静态文件（SPA 回退）
 ```
 
-- 客户端直连用户配置的 OpenCode 后端（Basic Auth），HTTPS 部署的 PWA 要求后端同样可达 via HTTPS（Mixed Content 限制）。
-- **双协议适配**：自动探测后端是新版（`opencode serve`，`/api/` 前缀，强制鉴权）还是旧版（`opencode web --port`，裸路径）。
-  新版后端从非 localhost 源访问时需 `opencode serve --cors <PWA 源>` 开放跨域。
-- 账户与云同步默认使用 `https://ocodecontroller.liyulingyue.com`（`OCodeControllerBackend/` 为其服务端）。
-- API 契约与 legacy 踩坑记录见 [pwa/docs/opencode-api.md](pwa/docs/opencode-api.md)。
-- **部署指南见 [pwa/docs/deploy.md](pwa/docs/deploy.md)**（本地开发 / 局域网 / 生产同源反代 / 故障排查）。
-
----
-
-## 以下为 legacy 鸿蒙原生版说明（已冻结）
-
-OCodeController 是一个基于 OpenHarmony/HarmonyOS 开发的项目，旨在将 [OpenCode](https://github.com/anomalyco/opencode.git) 的 Web 页面功能封装为真正的原生手机 App 体验。
-
-## 项目目标
-
-1.  **原生化资源 (Offline-First)**：将前端静态资源（JS/CSS/HTML）打包进 App 资源包（rawfile），实现秒级启动与离线访问。
-2.  **前后端分离通信**：App 界面由本地提供，业务数据通过 REST/WebSocket 与远程 OpenCode 后端交互，通过配置动态指向后端 IP。
-3.  **代码解耦与 JsBridge**：通过建立 `OpenCodeCore` 核心类与 `JsBridge` 隧道，实现 ArkTS 原生逻辑对 Web 页面的高度控制与数据注入。
-
-## 目录结构
-
-- `opencode/` (git submodule): 关联的 OpenCode 原始仓库。
-- `entry/src/main/resources/rawfile/`: **前端资源阵地**。存放 OpenCode 编译后的 `dist` 产物。
-- `entry/src/main/ets/core/`: **核心解耦层 (OpenCodeCore)**。封装了 `JsBridge` 接口（`OpenCodeApp`），包含后端连接管理、指令交互等。
-- `entry/src/main/ets/pages/`: UI 视图层。
-- `entry/src/main/ets/pages/BackendWebView.ets`: **内嵌浏览器页**，用于直接访问 opencode 后端服务。
-
-## 核心逻辑：离线包模式
-
-本项目采用 **"本地界面 + 远程服务"** 的混合架构：
-- **数据流**：Web 页面加载本地资源 -> 通过 `window.OpenCodeApp` 桥接获取后端 IP -> 发起网络请求。
-- **JsBridge 接口 (`OpenCodeApp`)**：
-  - `getBackendUrl()`: 获取当前保存的后端服务器地址。
-  - `storeBackendUrl(url)`: 更新并持久化保存后端服务路径。
-  - `sendCommand(cmd)`: 发送原生指令。
-
-## App 交互
-
-App 包含三个 Tab：
-
-### 会话 Tab
-管理 opencode 会话列表，点击会话可进入详情页。
-
-### 后端 Tab
-管理 opencode 后端服务连接：
-- **点击 [+]**：添加新后端（URL、Auth Token、备注）
-- **点击后端项**：直接打开内嵌浏览器，访问 opencode Web UI
-- **点击"配置"按钮**：编辑/删除后端配置
-
-### 关于 Tab
-App 版本信息和说明。
+同源部署 ⇒ **无 CORS、无混合内容**，PWA 可安装、可离线。
 
 ## 快速开始
 
-1.  **初始化子模块**：
-    ```bash
-    git submodule update --init --recursive
-    ```
-2.  **编译前端资源**：
-    进入 `opencode` 根目录（由于是 Monorepo 架构，建议在根目录安装依赖）：
-    ```bash
-    cd opencode
-    bun install
-    cd packages/app
-    bun run build
-    ```
-3.  **资源收编**：
-    将生成的 `dist` 目录内容拷贝到 `entry/src/main/resources/rawfile/`。
-4.  **调试**：
-    使用 DevEco Studio 运行到真机，在引导页输入电脑局域网 IP 即可。
+```bash
+# 1) 构建 PWA
+cd pwa && npm install && npm run build      # 产物在 pwa/dist
 
-## 架构优势
+# 2) 构建并启动后端
+cd ../server && cargo build --release
+./target/release/ocode-server \
+  --db ./data/ocode.db \
+  --static ../pwa/dist \
+  --opencode http://127.0.0.1:4096
+```
 
-- **启动速度**：无需等待远程下载 JS 包，极速渲染。
-- **安全性**：本地静态资源可防止被篡改。
-- **扩展性**：未来可通过 `OpenCodeCore` 轻松接入鸿蒙原生的文件系统、摄像头等 API，为 AI 编程提供更强的端侧能力。
+在 PWA 中：「账户服务器地址」与「后端地址」都填本服务地址即可。
+
+## 功能要点
+
+- **多后端统一管理**：一个入口管理多个 opencode 实例，逐个切换。
+- **双协议适配**：自动探测后端是新版（`opencode serve`，`/api/` 前缀，强制鉴权）还是旧版
+  （`opencode web --port`，裸路径），两端都能连。
+- **流式体验**：SSE 实时呈现思考过程与正文，思考阶段不再"静默等待"。
+- **账户与云同步**：登录后配置跨设备同步（经 `server/` 的 `/api/sync`）。
+- **轻量**：首屏 ~157 KB（gzip），对比 opencode 自带 Web UI 的 ~1088 KB。
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [pwa/docs/deploy.md](pwa/docs/deploy.md) | 部署：本地开发 / 局域网 / 生产同源反代 / 故障排查 |
+| [pwa/docs/opencode-api.md](pwa/docs/opencode-api.md) | OpenCode 协议契约（v1/v2 对照）与踩坑清单 |
+| [pwa/docs/advantage.md](pwa/docs/advantage.md) | 与 opencode 自带 Web UI 的实测对比 |
+| [server/README.md](server/README.md) | 后端参数、部署、数据兼容性 |
+
+## 环境要求
+
+- PWA：Node 18+
+- 后端：Rust 1.85+（`rustup`）；SQLite 静态编译进二进制，**无系统依赖**
+- opencode：v2（`opencode serve`）或 v1（`opencode web --port`）
+
+---
+
+<details>
+<summary>legacy 鸿蒙原生版说明（已冻结）</summary>
+
+原为 OpenHarmony/HarmonyOS 原生应用（ArkTS），2026-12 冻结归档于 `legacy/OCodeControllerBackend`
+同级目录。相关代码见 `legacy/entry/src/main/ets/`，开发规则见 `legacy/AGENTS.md`。
+旧 Python 后端见 `legacy/OCodeControllerBackend/`（FastAPI，已由 Rust 版取代）。
+
+</details>

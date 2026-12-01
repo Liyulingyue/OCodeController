@@ -6,21 +6,23 @@
 
 ```
                   ┌───────────────────────────────┐
-手机/电脑浏览器 ──→│ 反代（Caddy / Nginx）           │
+手机/电脑浏览器 ──→│ ocode-server（Rust 单二进制）   │
                   │  · /          → PWA 静态文件    │
                   │  · /api/*     → opencode       │
                   └───────┬───────────────┬────────┘
-                          │ http(内网)    │ https
+                          │ http(内网)    │ 同一进程
                           ▼               ▼
-                   opencode serve    账户服务器
-                   (127.0.0.1:4096)  (FastAPI, JWT)
+                   opencode serve    账户 API
+                   (127.0.0.1:4096)  (JWT)
 ```
 
 三个关键点：
 
 1. **浏览器只看到 https** —— 反代到 opencode 的 http 跳发生在服务器内部，不受混合内容限制。
 2. **同源 ⇒ 无跨域** —— PWA 与 opencode 同域后，不需要任何 CORS 配置。
-3. **账户服务器是独立服务** —— 跨域调用，它的 FastAPI 已配置 `allow_origins=["*"]`（`app/main.py`）。
+3. **账户 API 与反代同进程** —— `server/` 同一二进制既提供账户 API，又转发 opencode，
+   PWA 里「账户服务器地址」与「后端地址」填**同一个域名**即可。
+   （也可以把 PWA 单独部署、用 Caddy 只做反代；此时账户服务器地址需填独立域名。）
 
 ## 本地开发
 
@@ -69,7 +71,25 @@ opencode serve --hostname 127.0.0.1 --port 4096
   **鉴权 Token**，用户名固定 `opencode`。
 - v2 鉴权走 HTTP Basic；**同源反代下不需要 `--cors`**。
 
-### 3. 反代配置（Caddy）
+### 3. 启动后端（Rust 单二进制，推荐）
+
+`server/` 一个二进制同时做账户 API + PWA 托管 + opencode 反代：
+
+```bash
+cd server
+cargo build --release
+./target/release/ocode-server \
+  --listen 0.0.0.0:8080 \
+  --db ./data/ocode.db \
+  --static ../pwa/dist \
+  --opencode http://127.0.0.1:4096
+```
+
+TLS 可交给 Caddy/Nginx（证书自动续期），也可直接用 `--tls-cert/--tls-key` 内置 rustls。
+参数与部署细节见 [server/README.md](../../server/README.md)。
+
+<details>
+<summary>备选：用 Caddy 单独做反代（PWA 与后端分开部署）</summary>
 
 ```caddy
 ocode.yourdomain.com {
@@ -83,21 +103,36 @@ ocode.yourdomain.com {
 
 > Caddy 的 `reverse_proxy` 默认流式转发，**SSE（`/api/event`）无需额外配置**
 > （若用 Nginx 需 `proxy_buffering off;` 且 `proxy_read_timeout` 调大）。
+> 此时「账户服务器地址」需填独立域名（跨源调用，Rust 版默认回显任意 Origin）。
+
+</details>
 
 ### 4. 在 PWA 中填写后端地址
 
 后端地址填 **与 PWA 同源的域名**：`https://ocode.yourdomain.com`。
 客户端会以 `/api/...` 路径访问（v2 协议约定），协议探测走 `/api/info` → 自动识别为 v2。
+「账户服务器地址」同样填这个域名（Rust 版同源提供账户 API）。
 
 多台机器各跑一个 opencode 时，给每台配一个子域名（如 `nuc1.yourdomain.com`），
 在 PWA 里分别添加为多个后端即可。
 
-### 5. 账户服务器（可选，用于登录/云同步）
+### 5. 账户 API（可选，用于登录/云同步）
+
+Rust 版 `server/` 已内置账户 API（`/api/auth/*`、`/api/sync`），与上面的反代同进程，
+**无需额外部署**。PWA 里「我的 → 账户服务器」确认指向自己的域名即可。
+
+不登录也能用全部核心功能（聊天、多后端管理、设置）；登录后额外获得配置跨设备同步。
+
+<details>
+<summary>旧 Python 版账户服务器（已归档于 legacy/OCodeControllerBackend）</summary>
 
 ```bash
-cd OCodeControllerBackend
+cd legacy/OCodeControllerBackend
 docker compose up -d          # 容器内 8111 → 主机 16081
 ```
+
+已被 Rust 版取代，仅作参考。
+</details>
 
 再由同一个反代（或既有反代）以 https 暴露，例如 `ocodecontroller.yourdomain.com`。
 PWA 的账户服务器地址可在「我的 → 账户服务器」里修改（默认 `https://ocodecontroller.liyulingyue.com`）。
