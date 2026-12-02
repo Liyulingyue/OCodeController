@@ -19,6 +19,27 @@ pub struct Db {
     conn: Arc<Mutex<Connection>>,
 }
 
+/// 别名规范化：去首尾空白；空串 → None
+pub fn normalize_alias(alias: Option<&str>) -> Option<&str> {
+    let a = alias?.trim();
+    if a.is_empty() {
+        None
+    } else {
+        Some(a)
+    }
+}
+
+/// 别名合法性：URL 安全字符（字母/数字/-/_），长度 ≤ 32
+/// （别名会出现在 /oc/<alias> 路径里；限制字符集可避免编码歧义，
+///   也避免与 base64url 地址段混淆——两者字符集相同，靠"能否解出 http(s) 前缀"区分）
+pub fn valid_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 32
+        && alias
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// 用户行
 #[derive(Debug, Clone)]
 pub struct UserRow {
@@ -46,6 +67,8 @@ pub struct ConfigRow {
     pub username: Option<String>,
     pub auth_token: Option<String>,
     pub remark: Option<String>,
+    /// 别名（用户自定义，用户内唯一）：/oc/<alias> 反代时用它定位后端
+    pub alias: Option<String>,
     pub is_active: bool,
     pub updated_at: NaiveDateTime,
 }
@@ -102,9 +125,12 @@ impl Db {
 
     /// 建表（IF NOT EXISTS）—— 已存在的旧库不会被改动，天然兼容
     fn init_schema(&self) -> ApiResult<()> {
-        let conn = self.conn()?;
-        conn.execute_batch(
-            r#"
+        {
+            // 注意：conn 守卫必须在此作用域内结束——migrate_schema 会重新加锁，
+            // 若守卫仍存活 → Mutex 重入死锁（曾致死锁）
+            let conn = self.conn()?;
+            conn.execute_batch(
+                r#"
             PRAGMA journal_mode=WAL;
             PRAGMA foreign_keys=ON;
 
@@ -133,6 +159,7 @@ impl Db {
                 username VARCHAR(128),
                 auth_token VARCHAR(512),
                 remark VARCHAR(256),
+                alias VARCHAR(64),
                 is_active BOOLEAN NOT NULL DEFAULT 0,
                 updated_at DATETIME NOT NULL
             );
@@ -151,6 +178,32 @@ impl Db {
                 updated_at DATETIME NOT NULL
             );
             "#,
+            )?;
+        } // ← conn 守卫在此释放
+        self.migrate_schema()?;
+        Ok(())
+    }
+
+    /// 旧库迁移：`CREATE TABLE IF NOT EXISTS` 不会给已有表加列，这里补齐新列与索引
+    fn migrate_schema(&self) -> ApiResult<()> {
+        let conn = self.conn()?;
+        // backend_configs.alias：别名式反代用（/oc/<alias>）
+        let has_alias: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('backend_configs') WHERE name = 'alias'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_alias == 0 {
+            tracing::info!("迁移：backend_configs 增加 alias 列");
+            conn.execute("ALTER TABLE backend_configs ADD COLUMN alias VARCHAR(64)", [])?;
+        }
+        // 同一用户内别名唯一（NULL 不参与唯一约束）
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_backend_configs_alias
+             ON backend_configs (user_id, alias)",
+            [],
         )?;
         Ok(())
     }
@@ -307,7 +360,7 @@ impl Db {
     /// 不获取锁的内部实现（供事务内复用，避免 Mutex 重入死锁）
     fn list_configs_locked(conn: &Connection, user_id: &str) -> ApiResult<Vec<ConfigRow>> {
         let mut stmt = conn.prepare(
-            "SELECT id, user_id, backend_url, username, auth_token, remark, is_active, updated_at
+            "SELECT id, user_id, backend_url, username, auth_token, remark, alias, is_active, updated_at
              FROM backend_configs WHERE user_id = ?1",
         )?;
         let rows = stmt
@@ -319,8 +372,9 @@ impl Db {
                     username: r.get(3)?,
                     auth_token: r.get(4)?,
                     remark: r.get(5)?,
-                    is_active: r.get::<_, i64>(6)? != 0,
-                    updated_at: parse_dt(r.get::<_, String>(7)?),
+                    alias: r.get(6)?,
+                    is_active: r.get::<_, i64>(7)? != 0,
+                    updated_at: parse_dt(r.get::<_, String>(8)?),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -335,12 +389,22 @@ impl Db {
         username: Option<&str>,
         auth_token: Option<&str>,
         remark: Option<&str>,
+        alias: Option<&str>,
     ) -> ApiResult<ConfigRow> {
         let conn = self.conn()?;
         conn.execute(
-            "INSERT INTO backend_configs (id, user_id, backend_url, username, auth_token, remark, is_active, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
-            params![id, user_id, backend_url, username, auth_token, remark, to_sqlite(&now())],
+            "INSERT INTO backend_configs (id, user_id, backend_url, username, auth_token, remark, alias, is_active, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
+            params![
+                id,
+                user_id,
+                backend_url,
+                username,
+                auth_token,
+                remark,
+                normalize_alias(alias),
+                to_sqlite(&now())
+            ],
         )?;
         Ok(ConfigRow {
             id: id.to_string(),
@@ -349,6 +413,7 @@ impl Db {
             username: username.map(str::to_string),
             auth_token: auth_token.map(str::to_string),
             remark: remark.map(str::to_string),
+            alias: normalize_alias(alias).map(str::to_string),
             is_active: false,
             updated_at: now(),
         })
@@ -363,6 +428,7 @@ impl Db {
         username: Option<Option<&str>>,
         auth_token: Option<Option<&str>>,
         remark: Option<Option<&str>>,
+        alias: Option<Option<&str>>,
     ) -> ApiResult<Option<ConfigRow>> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
@@ -388,6 +454,13 @@ impl Db {
         if let Some(v) = remark {
             tx.execute("UPDATE backend_configs SET remark = ?2 WHERE id = ?1", params![id, v])?;
         }
+        if let Some(v) = alias {
+            let v = normalize_alias(v);
+            tx.execute(
+                "UPDATE backend_configs SET alias = ?2 WHERE id = ?1",
+                params![id, v],
+            )?;
+        }
         tx.execute(
             "UPDATE backend_configs SET updated_at = ?2 WHERE id = ?1",
             params![id, to_sqlite(&now())],
@@ -395,7 +468,7 @@ impl Db {
         tx.commit()?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, user_id, backend_url, username, auth_token, remark, is_active, updated_at
+            "SELECT id, user_id, backend_url, username, auth_token, remark, alias, is_active, updated_at
              FROM backend_configs WHERE id = ?1",
         )?;
         let row = stmt
@@ -407,24 +480,25 @@ impl Db {
                     username: r.get(3)?,
                     auth_token: r.get(4)?,
                     remark: r.get(5)?,
-                    is_active: r.get::<_, i64>(6)? != 0,
-                    updated_at: parse_dt(r.get::<_, String>(7)?),
+                    alias: r.get(6)?,
+                    is_active: r.get::<_, i64>(7)? != 0,
+                    updated_at: parse_dt(r.get::<_, String>(8)?),
                 })
             })
             .optional()?;
         Ok(row)
     }
 
-    /// 按 id 查后端配置（反代用：/oc/<id> → 该后端的地址与凭据）
-    /// 不限用户——反代是服务端级转发，配置来自用户云同步。
-    pub fn find_config_by_id(&self, id: &str) -> ApiResult<Option<ConfigRow>> {
+    /// 按 id 查后端配置（**限定用户**）：别名式反代 /oc/<id> 用
+    /// 必须带 user_id：反代是用户级服务，不能凭 id 借用别人的 opencode 凭据
+    pub fn find_config_by_id(&self, user_id: &str, id: &str) -> ApiResult<Option<ConfigRow>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, user_id, backend_url, username, auth_token, remark, is_active, updated_at
-             FROM backend_configs WHERE id = ?1",
+            "SELECT id, user_id, backend_url, username, auth_token, remark, alias, is_active, updated_at
+             FROM backend_configs WHERE id = ?1 AND user_id = ?2",
         )?;
         let row = stmt
-            .query_row(params![id], |r| {
+            .query_row(params![id, user_id], |r| {
                 Ok(ConfigRow {
                     id: r.get(0)?,
                     user_id: r.get(1)?,
@@ -432,8 +506,34 @@ impl Db {
                     username: r.get(3)?,
                     auth_token: r.get(4)?,
                     remark: r.get(5)?,
-                    is_active: r.get::<_, i64>(6)? != 0,
-                    updated_at: parse_dt(r.get::<_, String>(7)?),
+                    alias: r.get(6)?,
+                    is_active: r.get::<_, i64>(7)? != 0,
+                    updated_at: parse_dt(r.get::<_, String>(8)?),
+                })
+            })
+            .optional()?;
+        Ok(row)
+    }
+
+    /// 按别名查后端配置（限定用户）：/oc/<alias> 反代用
+    pub fn find_config_by_alias(&self, user_id: &str, alias: &str) -> ApiResult<Option<ConfigRow>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, backend_url, username, auth_token, remark, alias, is_active, updated_at
+             FROM backend_configs WHERE alias = ?1 AND user_id = ?2",
+        )?;
+        let row = stmt
+            .query_row(params![alias, user_id], |r| {
+                Ok(ConfigRow {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    backend_url: r.get(2)?,
+                    username: r.get(3)?,
+                    auth_token: r.get(4)?,
+                    remark: r.get(5)?,
+                    alias: r.get(6)?,
+                    is_active: r.get::<_, i64>(7)? != 0,
+                    updated_at: parse_dt(r.get::<_, String>(8)?),
                 })
             })
             .optional()?;
@@ -553,17 +653,22 @@ impl Db {
                     |r| r.get(0),
                 )
                 .optional()?;
+            let alias = normalize_alias(b.alias.as_deref());
             if existing.is_some() {
                 tx.execute(
                     "UPDATE backend_configs SET backend_url = ?2, username = ?3, auth_token = ?4,
-                            remark = ?5, updated_at = ?6 WHERE id = ?1 AND user_id = ?7",
-                    params![b.id, b.backend_url, b.username, b.auth_token, b.remark, stamp, user_id],
+                            remark = ?5, alias = ?6, updated_at = ?7 WHERE id = ?1 AND user_id = ?8",
+                    params![
+                        b.id, b.backend_url, b.username, b.auth_token, b.remark, alias, stamp, user_id
+                    ],
                 )?;
             } else {
                 tx.execute(
-                    "INSERT INTO backend_configs (id, user_id, backend_url, username, auth_token, remark, is_active, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
-                    params![b.id, user_id, b.backend_url, b.username, b.auth_token, b.remark, stamp],
+                    "INSERT INTO backend_configs (id, user_id, backend_url, username, auth_token, remark, alias, is_active, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
+                    params![
+                        b.id, user_id, b.backend_url, b.username, b.auth_token, b.remark, alias, stamp
+                    ],
                 )?;
             }
         }
@@ -625,6 +730,7 @@ impl Db {
                 username: r.username,
                 auth_token: r.auth_token,
                 remark: r.remark,
+                alias: r.alias,
             })
             .collect();
         let sessions_out = Self::list_sessions_locked(&conn, user_id)?
@@ -673,6 +779,7 @@ pub fn config_response(c: &ConfigRow) -> BackendConfigResponse {
         remark: c.remark.clone(),
         id: c.id.clone(),
         user_id: c.user_id.clone(),
+        alias: c.alias.clone(),
         is_active: c.is_active,
         updated_at: to_iso(&c.updated_at),
     }

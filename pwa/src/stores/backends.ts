@@ -8,6 +8,10 @@ export interface Backend {
   username: string;
   authToken: string;
   notes: string;
+  /** 别名（用户内唯一，字母/数字/-/_）：已登录并同步后可用 /oc/<alias> 访问 */
+  alias?: string;
+  /** 启用别名式访问（走 /oc/<alias>，凭据由服务端注入） */
+  viaAlias?: boolean;
   source?: 'container';
 }
 

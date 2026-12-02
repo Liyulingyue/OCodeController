@@ -9,6 +9,8 @@ const NO_SERVER = '请先在「我的」页填写反代服务 / 后端 URL';
 interface AuthState {
   token: string;
   serverUrl: string;
+  /** 反代访问密钥（可选）：随请求带 X-Proxy-Token 头（服务端配置了 --proxy-token 时必填） */
+  proxyToken: string;
   user: AccountUser | null;
   /** 上次因 token 失效被强制登出（用于界面提示） */
   expired: boolean;
@@ -18,6 +20,7 @@ interface AuthState {
   redeem: (code: string) => Promise<string>;
   logout: () => void;
   setServerUrl: (url: string) => void;
+  setProxyToken: (token: string) => void;
   clearExpired: () => void;
 }
 
@@ -27,6 +30,7 @@ export const useAuth = create<AuthState>()(
       token: '',
       // 默认留空：用户自己填（同一个地址既是账户服务器，也是 opencode 反代）
       serverUrl: '',
+      proxyToken: '',
       user: null,
       expired: false,
 
@@ -70,6 +74,8 @@ export const useAuth = create<AuthState>()(
       logout: () => set({ token: '', user: null, expired: false }),
 
       setServerUrl: (url) => set({ serverUrl: url, token: '', user: null, expired: false }),
+
+      setProxyToken: (proxyToken) => set({ proxyToken: proxyToken.trim() }),
 
       clearExpired: () => set({ expired: false }),
     }),

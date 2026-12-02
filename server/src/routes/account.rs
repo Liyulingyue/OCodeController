@@ -167,6 +167,14 @@ async fn create_config(
     Json(body): Json<BackendConfigCreate>,
 ) -> ApiResult<impl IntoResponse> {
     let id = uuid::Uuid::new_v4().to_string();
+    let alias = crate::db::normalize_alias(body.alias.as_deref());
+    if let Some(a) = alias {
+        if !crate::db::valid_alias(a) {
+            return Err(ApiError::bad_request(
+                "alias 仅允许字母/数字/-/_，长度 ≤ 32",
+            ));
+        }
+    }
     let row = state.db.create_config(
         &id,
         &user.id,
@@ -174,6 +182,7 @@ async fn create_config(
         body.username.as_deref(),
         body.auth_token.as_deref(),
         body.remark.as_deref(),
+        alias,
     )?;
     Ok((StatusCode::OK, Json(crate::db::config_response(&row))))
 }
@@ -184,6 +193,13 @@ async fn update_config(
     Path(config_id): Path<String>,
     Json(body): Json<BackendConfigUpdate>,
 ) -> ApiResult<impl IntoResponse> {
+    if let Some(v) = body.alias.as_ref().and_then(|v| v.as_deref()) {
+        if !crate::db::valid_alias(v) {
+            return Err(ApiError::bad_request(
+                "alias 仅允许字母/数字/-/_，长度 ≤ 32",
+            ));
+        }
+    }
     let row = state.db.update_config(
         &config_id,
         &user.id,
@@ -191,6 +207,7 @@ async fn update_config(
         body.username.as_ref().map(|v| v.as_deref()),
         body.auth_token.as_ref().map(|v| v.as_deref()),
         body.remark.as_ref().map(|v| v.as_deref()),
+        body.alias.as_ref().map(|v| v.as_deref()),
     )?;
     match row {
         Some(r) => Ok((StatusCode::OK, Json(crate::db::config_response(&r)))),
@@ -262,6 +279,7 @@ async fn get_sync(State(state): State<AppState>, user: AuthUser) -> ApiResult<im
             username: r.username,
             auth_token: r.auth_token,
             remark: r.remark,
+            alias: r.alias,
         })
         .collect();
     let sessions = state
@@ -288,6 +306,21 @@ async fn put_sync(
     user: AuthUser,
     Json(body): Json<SyncRequest>,
 ) -> ApiResult<impl IntoResponse> {
+    // 别名校验：字符集 + 用户内唯一（唯一性最终由数据库唯一索引兜底）
+    let mut seen: Vec<&str> = Vec::new();
+    for b in &body.backends {
+        if let Some(a) = crate::db::normalize_alias(b.alias.as_deref()) {
+            if !crate::db::valid_alias(a) {
+                return Err(ApiError::bad_request(
+                    "alias 仅允许字母/数字/-/_，长度 ≤ 32",
+                ));
+            }
+            if seen.contains(&a) {
+                return Err(ApiError::bad_request(format!("alias 重复：{a}")));
+            }
+            seen.push(a);
+        }
+    }
     let (backends, sessions) = state.db.sync_replace(&user.id, &body.backends, &body.sessions)?;
     Ok((StatusCode::OK, Json(SyncResponse { backends, sessions })))
 }

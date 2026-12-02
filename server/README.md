@@ -73,6 +73,9 @@ cargo test                   # 单元测试
 | `--redeem-member` / `--redeem-vip` | `REDEEM_MEMBER` / `REDEEM_VIP` | `MEMBER2025` / `VIP2025` | 兑换码 |
 | `--cors-origins` | `CORS_ORIGINS` | `*` | 允许的跨域来源（逗号分隔） |
 | `--oc-target-policy` | `OC_TARGET_POLICY` | `any` | 地址式转发准入：`any` / `private`（仅内网）/ `off` |
+| `--proxy-token` | `PROXY_TOKEN` | 无 | 反代访问密钥（`X-Proxy-Token` 头），限制地址式/静态上游转发 |
+| `--upstream-ca` | `UPSTREAM_CAS` | 无 | 信任自签 CA（PEM，可重复/逗号分隔） |
+| `--insecure-upstream` | `INSECURE_UPSTREAM` | `false` | 跳过上游 TLS 校验（仅限受控内网） |
 
 也支持 `.env` 文件（参考 `.env.example`）。
 
@@ -125,15 +128,16 @@ PWA「我的」页只需填一个地址（默认为空，需自行填写）：
 
 ## 多上游：反代目标地址从哪来
 
-PWA 请求 `https://反代/oc/<段>/<opencode 路径>`，`<段>` 有三种解析方式（按优先级）：
+PWA 请求 `https://反代/oc/<段>/<opencode 路径>`，`<段>` 有四种解析方式（按优先级）：
 
-| `<段>` 形式 | 解析方式 | 凭据来源 | 需要登录/同步 |
+| `<段>` 形式 | 解析方式 | 凭据来源 | 认证要求 |
 |---|---|---|---|
-| `base64url("http://host:port")` | **地址式**：纯转发到该地址 | 浏览器 `Authorization` 头，原样透传 | ❌ 不需要 |
-| `--upstream <name>` 的名字 / `default` | 静态上游 | 服务端注入 `--credential` | ❌ 不需要 |
-| 后端 id（如 `e2e-backend-001`） | 查 `backend_configs` 表 | 服务端注入登记的凭据 | ✅ 需要 |
+| `base64url("http://host:port")` | **地址式**：纯转发到该地址 | 浏览器 `Authorization: Basic`，原样透传 | 配了 `--proxy-token` 时需带 `X-Proxy-Token` |
+| `--upstream <name>` 的名字 / `default` | 静态上游 | 服务端注入 `--credential` | 同上 |
+| **别名**（用户自定义，如 `nuc1`） | 查 `backend_configs`（`user_id` + `alias`） | 服务端注入登记的凭据 | **账户 JWT**（`Authorization: Bearer …`） |
+| 后端 id（UUID） | 同上（按 id 查） | 同上 | 同上 |
 
-### 地址式转发（推荐给"填个 http 地址就能用"的场景）
+### 地址式转发（"填个 http 地址就能用"）
 
 ```
 真实地址  http://192.168.2.158:4096
@@ -143,10 +147,28 @@ PWA 请求 `https://反代/oc/<段>/<opencode 路径>`，`<段>` 有三种解析
 请求      https://反代/oc/aHR0cDovLzE5Mi4xNjguMi4xNTg6NDA5Ng/api/info
 ```
 
-反代**不查表、不登录、不持凭据**，只把路径还原成目标地址后转发；
-浏览器带来的 `Authorization: Basic …` 原样透传。PWA 侧无需感知：「我的」页填好
-后端服务器地址（同一地址即账户服务器）后，后端地址仍填真实地址，
-由传输层（`pwa/src/api/transport.ts`）按反代模式自动包装。
+反代**不查表、不持凭据**，只把路径还原成目标地址后转发；浏览器带来的
+`Authorization: Basic …` 原样透传。PWA 侧无需感知：「我的」页填好后端服务器地址
+（同一地址即账户服务器）后，后端地址仍填真实地址，由传输层
+（`pwa/src/api/transport.ts`）按反代模式自动包装。
+
+### 别名式转发（多用户 / 可读 URL）
+
+用户给每个后端起一个**别名**（字母/数字/`-`/`_`，≤32 字符，用户内唯一），
+经 `PUT /api/sync` 登记到服务端后即可用可读路径访问：
+
+```
+POST https://反代/oc/nuc1/api/session/xxx/message
+Authorization: Bearer <账户 JWT>
+```
+
+反代据此：
+1. 验 JWT → 得到 `user_id`
+2. 查 `backend_configs WHERE user_id = ? AND alias = 'nuc1'`（查不到再按 id 查）
+3. 注入 `Authorization: Basic …`（用登记的凭据），**客户端的 Bearer 令牌不会转发给 opencode**
+
+好处：URL 可读、多用户天然隔离（别人的别名查不到）、凭据以服务端为准。
+PWA 侧：后端管理里填别名并勾选「使用别名访问」→ 保存时先把配置推到服务端完成登记。
 
 ### 准入策略 `OC_TARGET_POLICY`
 
@@ -156,14 +178,42 @@ PWA 请求 `https://反代/oc/<段>/<opencode 路径>`，`<段>` 有三种解析
 |---|---|
 | `any`（默认） | 允许任意 http(s) 目标 |
 | `private` | 仅允许内网/回环地址（主机名须解析到内网）——**公网暴露时用这个** |
-| `off` | 禁用地址式，只认静态名与后端 id |
+| `off` | 禁用地址式，只认静态名、别名与后端 id |
+
+另外，**所有模式都禁止转发到云元数据地址**（`169.254.169.254`、`fd00:ec2::254`、
+`100.100.100.200`、`metadata.google.internal` 等）——否则等于把服务器的 IAM 凭据送人。
+
+### 访问密钥 `--proxy-token`
+
+反代暴露到公网时，地址式转发等于"开放代理"。配置访问密钥后，
+地址式 / 静态上游转发必须带 `X-Proxy-Token: <密钥>`（恒定时间比较）：
+
+```bash
+ocode-server --proxy-token "$(openssl rand -hex 24)"
+```
+
+PWA 侧在「我的 → 反代服务 / 后端 URL」里填同一个值（随请求带 `X-Proxy-Token` 头）。
+别名式走账户 JWT 认证，不需要这个密钥。
+
+### 上游是自签 https 时
+
+反代访问上游是**服务器侧**行为，不受浏览器证书信任约束——只要反代信任该 CA：
+
+```bash
+ocode-server --upstream-ca /path/to/ca.pem        # 信任自签 CA（推荐）
+ocode-server --insecure-upstream                   # 跳过校验（仅限受控内网）
+```
+
+> ⚠️ **`--upstream-ca` 需要的是 CA 证书**（`basicConstraints=CA:TRUE`）。
+> 直接 `openssl req -x509` 生成的自签**叶证书**不能作为信任锚点（rustls 拒绝），
+> 这种情况请改用 `--insecure-upstream`，或用 CA 重新签发。
 
 ### 三种"目标地址放哪"的取舍
 
 | 方式 | 优点 | 代价 |
 |---|---|---|
-| **路径带 base64url 地址**（采用） | 无需登录/同步；客户端自持凭据，随时可连新机器 | SSRF 面（用 `OC_TARGET_POLICY` 收敛）；凭据在浏览器 |
-| **路径带后端 id**（采用） | 凭据不出服务端；只能连已登记的后端，天然防 SSRF | 必须先登录并同步配置 |
+| **路径带 base64url 地址**（采用） | 无需登录/同步；客户端自持凭据，随时可连新机器 | SSRF 面（用 `OC_TARGET_POLICY` + `--proxy-token` 收敛）；凭据在浏览器 |
+| **路径带别名**（采用） | URL 可读；凭据以服务端为准；多用户隔离 | 需登录并同步登记 |
 | 自定义 Header（如 `X-Opencode-Target`） | 地址不落在访问日志的路径里 | 每次请求多一次 CORS 预检；凭据同样在浏览器 |
 
 前两种都已实现；第三种没有额外价值（地址式已覆盖同一需求，且不产生预检开销）。

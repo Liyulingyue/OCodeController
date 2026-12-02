@@ -6,7 +6,7 @@
 import { fetchEventSource } from '@microsoft/fetch-event-source';
 import { cachedProtocol, detectProtocol, type ProtocolVersion } from './protocol';
 import type { BackendRef } from './types';
-import { authHeaders, baseUrl } from './util';
+import { authHeaders, backendUrl } from './util';
 
 export type AppSseEvent =
   | { kind: 'connected' }
@@ -177,8 +177,8 @@ export async function connectEventStream(
   const typesParam = SUBSCRIBED_TYPES.map((t) => `types=${encodeURIComponent(t)}`).join('&');
   const url =
     protocol === 'v2'
-      ? `${baseUrl(backend.url)}/api/event?${typesParam}`
-      : `${baseUrl(backend.url)}/event?directory=${encodeURIComponent(directory)}`;
+      ? `${backendUrl(backend)}/api/event?${typesParam}`
+      : `${backendUrl(backend)}/event?directory=${encodeURIComponent(directory)}`;
 
   (async () => {
     let connectedBefore = false;

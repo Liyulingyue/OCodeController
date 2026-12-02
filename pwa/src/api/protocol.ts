@@ -5,7 +5,7 @@
 // 渲染层与页面不感知协议差异。契约依据：pwa/docs/opencode-api.md
 
 import type { BackendRef, OpenCodeMessage, OpenCodeProviderModel, OpenCodeSession } from './types';
-import { toBase64Utf8, baseUrl } from './util';
+import { authHeaders, backendUrl } from './util';
 
 export type ProtocolVersion = 'v1' | 'v2';
 
@@ -107,8 +107,8 @@ export interface PermissionRequest {
 
 const detectionCache = new Map<string, ProtocolVersion>();
 
-export function cachedProtocol(backendUrl: string): ProtocolVersion | undefined {
-  return detectionCache.get(backendUrl.replace(/\/+$/, ''));
+export function cachedProtocol(url: string): ProtocolVersion | undefined {
+  return detectionCache.get(url.replace(/\/+$/, ''));
 }
 
 async function probe(
@@ -116,11 +116,8 @@ async function probe(
   path: string,
   signal: AbortSignal,
 ): Promise<number> {
-  const headers: Record<string, string> = {};
-  if (backend.authToken) {
-    headers['Authorization'] = 'Basic ' + toBase64Utf8(`${backend.username || 'opencode'}:${backend.authToken}`);
-  }
-  const res = await fetch(baseUrl(backend.url) + path, { headers, signal });
+  // 探测也要带正确的头：别名式带账户令牌，地址式带 opencode 凭据
+  const res = await fetch(backendUrl(backend) + path, { headers: authHeaders(backend), signal });
   return res.status;
 }
 
@@ -159,6 +156,6 @@ export async function detectProtocol(backend: BackendRef): Promise<ProtocolVersi
   }
 }
 
-export function rememberProtocol(backendUrl: string, protocol: ProtocolVersion): void {
-  detectionCache.set(backendUrl.replace(/\/+$/, ''), protocol);
+export function rememberProtocol(url: string, protocol: ProtocolVersion): void {
+  detectionCache.set(url.replace(/\/+$/, ''), protocol);
 }

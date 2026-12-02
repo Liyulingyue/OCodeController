@@ -6,7 +6,7 @@ import type {
   DirectoryEntry, HealthResult, MessagePage,
   PermissionRequest, ProtocolClient,
 } from './protocol';
-import { authHeaders, baseUrl, OpenCodeApiError, parseModelRef } from './util';
+import { authHeaders, backendUrl, OpenCodeApiError, parseModelRef } from './util';
 
 export function buildAfterCursor(msgId: string, time: number): string {
   // v1 历史分页 cursor：base64url({id,time,order,direction})
@@ -33,7 +33,7 @@ async function v1Fetch(
     init.signal.addEventListener('abort', () => controller.abort(), { once: true });
   }
   try {
-    const res = await fetch(baseUrl(backend.url) + path, {
+    const res = await fetch(backendUrl(backend) + path, {
       ...init,
       headers: { ...authHeaders(backend, Boolean(init.body)), ...(init.headers ?? {}) },
       signal: controller.signal,

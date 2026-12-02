@@ -2,14 +2,20 @@
 // 关键：SSE（/api/event）必须逐块透传，不缓冲。
 //
 // /oc/<段> 的三种解析方式（按优先级）：
-//   ① 地址式：段是 base64url("http://host:port") → 纯转发，凭据由客户端自带（无需登录、无需建表）
+//   ① 地址式：段是 base64url("http://host:port") → 纯转发，凭据由客户端自带
 //   ② 静态名：--upstream <name> / --opencode（对应 default）→ 服务端注入 --credential
-//   ③ 后端 id：backend_configs 表（云同步推来的登记）→ 服务端注入登记的凭据
+//   ③ 用户后端：别名或 id → 查 backend_configs → 服务端注入登记的凭据
+//      （③ 必须带账户 JWT：Authorization: Bearer …，据此定位用户，只能访问自己的后端）
+//
+// 门禁：
+//   - ①② 若配置了 --proxy-token，请求必须带 `X-Proxy-Token`（防开放代理）
+//   - ③ 用账户 JWT 验证身份（天然限权，无需 proxy-token）
+//   - 任何模式都禁止转发到云元数据地址（169.254.169.254 等），避免凭据被套取
 use std::net::IpAddr;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 
@@ -157,24 +163,111 @@ async fn is_private_target(url: &str) -> bool {
     }
 }
 
-/// 解析 /oc/<段> → (上游 base, 上游路径(含查询), 待注入凭据)
+/// 云元数据端点：反代绝不能代取（否则等于把服务器的 IAM 凭据送人）
+fn is_metadata_target(url: &str) -> bool {
+    let Some((host, _)) = host_port(url) else {
+        return false;
+    };
+    let h = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    matches!(
+        h.as_str(),
+        "169.254.169.254"   // AWS / Azure / GCP / OpenStack
+            | "169.254.170.2" // AWS ECS 任务元数据
+            | "fd00:ec2::254"  // AWS IMDSv6
+            | "100.100.100.200" // 阿里云
+            | "metadata.google.internal"
+            | "metadata.goog"
+    )
+}
+
+/// 恒定时间比较（避免密钥比较的时序侧信道）
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+/// 请求里携带的身份信息
+#[derive(Debug, Default, Clone)]
+struct RequestAuth {
+    /// `Authorization: Bearer …` 里的账户令牌（别名式用）
+    bearer: Option<String>,
+    /// `X-Proxy-Token` 里的反代访问密钥
+    proxy_token: Option<String>,
+}
+
+fn parse_auth(headers: &HeaderMap) -> RequestAuth {
+    let authorization = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let bearer = authorization
+        .and_then(|a| a.strip_prefix("Bearer "))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let proxy_token = headers
+        .get("x-proxy-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    RequestAuth { bearer, proxy_token }
+}
+
+/// 解析出的上游目标
+struct Target {
+    base: String,
+    path: String,
+    /// 注入给上游的凭据（覆盖客户端带来的 Authorization）
+    inject: Option<(String, String)>,
+    /// 转发前是否移除客户端的 Authorization 头
+    /// （Bearer 身份令牌不能泄露给 opencode）
+    strip_auth: bool,
+}
+
+/// 地址式 / 静态上游的门禁：配置了 --proxy-token 就必须带对
+fn check_proxy_token(state: &AppState, auth: &RequestAuth) -> Result<(), Response> {
+    if let Some(expected) = state.config.proxy_token() {
+        let given = auth.proxy_token.as_deref().unwrap_or("");
+        if !constant_time_eq(given, expected) {
+            return Err(json_error(
+                StatusCode::UNAUTHORIZED,
+                "invalid or missing X-Proxy-Token",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 解析 /oc/<段> → 上游目标
 async fn resolve_target(
     state: &AppState,
     path_and_query: &str,
-) -> Result<(String, String, Option<(String, String)>), Response> {
+    auth: &RequestAuth,
+) -> Result<Target, Response> {
     let Some((seg, tail_path, query)) = split_oc_path(path_and_query) else {
-        // 非 /oc/ 前缀 → 默认上游
+        // 非 /oc/ 前缀 → 默认上游（管理员配置）
         return match state.config.opencode_base() {
-            Some(base) => Ok((base, path_and_query.to_string(), None)),
+            Some(base) => Ok(Target {
+                base,
+                path: path_and_query.to_string(),
+                inject: None,
+                strip_auth: false,
+            }),
             None => Err(json_error(
                 StatusCode::BAD_GATEWAY,
                 "opencode upstream not configured",
             )),
         };
     };
+    let path = format!("{tail_path}{query}");
 
     // ① 地址式转发：段 = base64url(目标地址)。反代只做传输，凭据由客户端自带。
     if let Some(target) = decode_target_segment(&seg) {
+        check_proxy_token(state, auth)?;
         match state.config.target_policy() {
             TargetPolicy::Off => {
                 return Err(json_error(
@@ -190,46 +283,90 @@ async fn resolve_target(
             }
             _ => {}
         }
+        if is_metadata_target(&target) {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "禁止转发到云元数据地址",
+            ));
+        }
         tracing::debug!(%target, "地址式转发");
-        return Ok((target, format!("{tail_path}{query}"), None));
+        return Ok(Target {
+            base: target,
+            path,
+            inject: None,
+            strip_auth: false,
+        });
     }
 
     // ② 静态上游：--upstream <name>，或 --opencode 对应的 default
     if let Some(base) = state.config.upstream_by_name(&seg) {
-        return Ok((
+        check_proxy_token(state, auth)?;
+        return Ok(Target {
             base,
-            format!("{tail_path}{query}"),
-            state.config.credential_for(&seg),
-        ));
+            path,
+            inject: state.config.credential_for(&seg),
+            strip_auth: false,
+        });
     }
 
-    // ③ 云端登记的后端 id（backend_configs 表，凭据不出服务端）
-    match state.db.find_config_by_id(&seg) {
-        Ok(Some(row)) => {
-            let cred = row
-                .auth_token
-                .as_deref()
-                .map(|token| {
-                    (
-                        row.username.clone().unwrap_or_else(|| "opencode".to_string()),
-                        token.to_string(),
-                    )
-                });
-            Ok((
-                row.backend_url.trim_end_matches('/').to_string(),
-                format!("{tail_path}{query}"),
-                cred,
+    // ③ 用户后端：别名或 id。必须带账户 JWT —— 据此定位用户，只能访问自己的后端。
+    let Some(token) = auth.bearer.as_deref() else {
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "需要登录：/oc/<别名> 需携带账户令牌（Authorization: Bearer …）",
+        ));
+    };
+    let user_id = match crate::auth::decode_token(token, &state.config.secret_key) {
+        Ok(u) => u,
+        Err(_) => {
+            return Err(json_error(
+                StatusCode::UNAUTHORIZED,
+                "Could not validate credentials",
             ))
         }
-        Ok(None) => Err(json_error(
-            StatusCode::BAD_GATEWAY,
-            format!("unknown upstream '{seg}': 未在云端登记，且服务端无静态配置"),
-        )),
+    };
+    let row = match state.db.find_config_by_alias(&user_id, &seg) {
+        Ok(r) => r,
         Err(e) => {
-            tracing::error!(error = %e, "查询后端配置失败");
-            Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))
+            tracing::error!(error = %e, "按别名查后端配置失败");
+            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "database error"));
         }
     }
+    .or(match state.db.find_config_by_id(&user_id, &seg) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %e, "按 id 查后端配置失败");
+            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "database error"));
+        }
+    });
+    let Some(row) = row else {
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            format!("unknown alias '{seg}': 该用户名下没有登记此别名"),
+        ));
+    };
+    if is_metadata_target(&row.backend_url) {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "禁止转发到云元数据地址",
+        ));
+    }
+    let inject = row
+        .auth_token
+        .as_deref()
+        .map(|token| {
+            (
+                row.username.clone().unwrap_or_else(|| "opencode".to_string()),
+                token.to_string(),
+            )
+        });
+    Ok(Target {
+        base: row.backend_url.trim_end_matches('/').to_string(),
+        path,
+        inject,
+        // 客户端带的是 Bearer 身份令牌，不能转发给 opencode
+        strip_auth: true,
+    })
 }
 
 /// 不应转发的逐跳首部
@@ -249,22 +386,28 @@ pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
 
-    let (base, path_and_query, injected_auth) = match resolve_target(&state, &path_and_query).await {
-        Ok(v) => v,
+    let (parts, body) = req.into_parts();
+    let auth = parse_auth(&parts.headers);
+
+    let target = match resolve_target(&state, &path_and_query, &auth).await {
+        Ok(t) => t,
         Err(resp) => return resp,
     };
+    let url = format!("{}{}", target.base, target.path);
 
-    let target = format!("{base}{path_and_query}");
-
-    let (parts, body) = req.into_parts();
-    let mut builder = state.client.request(method, &target);
+    let mut builder = state.client.request(method, &url);
     for (name, value) in parts.headers.iter() {
-        if !is_hop_by_hop(name) {
-            builder = builder.header(name, value.clone());
+        if is_hop_by_hop(name) {
+            continue;
         }
+        // 别名式：客户端带的是账户令牌，不能泄露给上游
+        if target.strip_auth && name.as_str() == "authorization" {
+            continue;
+        }
+        builder = builder.header(name, value.clone());
     }
     // 上游配置了凭据 → 用它覆盖浏览器传来的 Authorization
-    if let Some((username, token)) = injected_auth {
+    if let Some((username, token)) = &target.inject {
         let basic = base64_encode(format!("{username}:{token}").as_bytes());
         builder = builder.header(axum::http::header::AUTHORIZATION, format!("Basic {basic}"));
     }
@@ -279,7 +422,7 @@ pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response
     let upstream = match builder.body(bytes).send().await {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!(error = %e, %target, "opencode 上游不可达");
+            tracing::warn!(error = %e, %url, "opencode 上游不可达");
             return json_error(
                 StatusCode::BAD_GATEWAY,
                 format!("opencode upstream unreachable: {e}"),
@@ -306,11 +449,10 @@ pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response
         .map(|chunk| chunk.map_err(|e| std::io::Error::other(e)));
     let body = Body::from_stream(stream);
 
-    resp.body(body)
-        .unwrap_or_else(|e| {
-            tracing::error!(error = %e, "构造代理响应失败");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "proxy error")
-        })
+    resp.body(body).unwrap_or_else(|e| {
+        tracing::error!(error = %e, "构造代理响应失败");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, "proxy error")
+    })
 }
 
 #[cfg(test)]
@@ -365,5 +507,54 @@ mod tests {
         for s in ["8.8.8.8", "1.1.1.1", "2001:4860:4860::8888"] {
             assert!(!is_private_ip(s.parse().unwrap()), "{s} 应判为公网");
         }
+    }
+
+    #[test]
+    fn blocks_cloud_metadata_targets() {
+        for u in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/",
+            "http://169.254.170.2/v2/credentials",
+        ] {
+            assert!(is_metadata_target(u), "{u} 应被屏蔽");
+        }
+        for u in ["http://192.168.2.158:4096", "http://opencode.internal:4096"] {
+            assert!(!is_metadata_target(u), "{u} 不应被屏蔽");
+        }
+    }
+
+    #[test]
+    fn constant_time_eq_works() {
+        assert!(constant_time_eq("abc", "abc"));
+        assert!(!constant_time_eq("abc", "abd"));
+        assert!(!constant_time_eq("abc", "ab"));
+        assert!(constant_time_eq("", ""));
+    }
+
+    #[test]
+    fn parses_bearer_and_proxy_token() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer jwt-123"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-proxy-token"),
+            HeaderValue::from_static("secret"),
+        );
+        let auth = parse_auth(&headers);
+        assert_eq!(auth.bearer.as_deref(), Some("jwt-123"));
+        assert_eq!(auth.proxy_token.as_deref(), Some("secret"));
+
+        // Basic 头不当作身份
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Basic dXNlcjpwYXNz"),
+        );
+        let auth = parse_auth(&headers);
+        assert_eq!(auth.bearer, None);
     }
 }

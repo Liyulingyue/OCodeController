@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import TopBar from '../components/TopBar';
 import { opencodeApi } from '../api/opencodeClient';
+import { accountApi } from '../api/accountClient';
+import { buildSyncPayload } from '../api/syncPayload';
 import { discoverUpstreams, type Upstream } from '../api/upstreams';
 import { useAuth } from '../stores/auth';
 import { useBackends } from '../stores/backends';
@@ -13,7 +15,9 @@ export default function BackendFormPage() {
   const { id } = useParams();
   const editing = Boolean(id);
   const navigate = useNavigate();
-  const { add, update, remove } = useBackends();
+  const { add, update, remove, backends } = useBackends();
+  const sessions = useSessions((s) => s.sessions);
+  const token = useAuth((s) => s.token);
   const detachBackend = useSessions((s) => s.detachBackend);
   const existing = useBackends((s) => s.backends.find((b) => b.id === id));
   const accountServerUrl = useAuth((s) => s.serverUrl);
@@ -23,6 +27,9 @@ export default function BackendFormPage() {
   const [username, setUsername] = useState(existing?.username ?? 'opencode');
   const [authToken, setAuthToken] = useState(existing?.authToken ?? '');
   const [notes, setNotes] = useState(existing?.notes ?? '');
+  const [alias, setAlias] = useState(existing?.alias ?? '');
+  const [viaAlias, setViaAlias] = useState(existing?.viaAlias ?? false);
+  const [busy, setBusy] = useState(false);
   const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle');
   const [testMsg, setTestMsg] = useState('');
   const [error, setError] = useState('');
@@ -50,7 +57,14 @@ export default function BackendFormPage() {
     setTestMsg('');
   }
 
-  const buildRef = () => ({ url: url.trim(), username: username.trim(), authToken: authToken.trim() });
+  // 连通测试也要按当前模式走（别名式 → /oc/<别名> + 账户令牌）
+  const buildRef = () => ({
+    url: url.trim(),
+    username: username.trim(),
+    authToken: authToken.trim(),
+    alias: alias.trim() || undefined,
+    viaAlias: viaAlias && Boolean(alias.trim()),
+  });
 
   async function testConnection() {
     setTestState('testing');
@@ -66,16 +80,50 @@ export default function BackendFormPage() {
     }
   }
 
-  function save() {
+  async function save() {
     const trimmed = url.trim();
     if (trimmed.length <= 10) {
       setError('请输入有效的后端地址');
       return;
     }
+    const aliasTrim = alias.trim();
+    if (aliasTrim && !/^[A-Za-z0-9_-]{1,32}$/.test(aliasTrim)) {
+      setError('别名仅允许字母/数字/-/_，长度 ≤ 32');
+      return;
+    }
+    const useAlias = viaAlias && Boolean(aliasTrim);
+    const payload = {
+      url: trimmed,
+      username: username.trim(),
+      authToken: authToken.trim(),
+      notes: notes.trim(),
+      alias: aliasTrim || undefined,
+      viaAlias: useAlias,
+      source: existing?.source,
+    };
+    // 别名式：服务端要先登记这个别名（连同凭据），否则 /oc/<别名> 查不到
+    if (useAlias) {
+      if (!token) {
+        setError('别名访问需要先登录（「我的」页登录后再保存）');
+        return;
+      }
+      setBusy(true);
+      try {
+        const next = editing && id
+          ? backends.map((b) => (b.id === id ? { ...b, ...payload } : b))
+          : [...backends, { id: `tmp-${Date.now()}`, ...payload }];
+        await accountApi.pushSync(accountServerUrl, token, buildSyncPayload(next, sessions));
+      } catch (e) {
+        setError(`注册别名到服务器失败：${e instanceof Error ? e.message : String(e)}`);
+        setBusy(false);
+        return;
+      }
+      setBusy(false);
+    }
     if (editing && id) {
-      update(id, { url: trimmed, username: username.trim(), authToken: authToken.trim(), notes: notes.trim(), source: existing?.source });
+      update(id, payload);
     } else {
-      add({ url: trimmed, username: username.trim(), authToken: authToken.trim(), notes: notes.trim() });
+      add(payload);
     }
     navigate(-1);
   }
@@ -156,6 +204,28 @@ export default function BackendFormPage() {
           />
         </label>
         <label className="block">
+          <span className="mb-1 block text-xs text-secondary">
+            别名（可选，字母/数字/-/_）：{alias && '已启用' }
+          </span>
+          <input
+            value={alias}
+            onChange={(e) => setAlias(e.target.value)}
+            placeholder="如 nuc1"
+            className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm outline-none focus:border-accent"
+          />
+          <button
+            type="button"
+            onClick={() => setViaAlias((v) => !v)}
+            disabled={!alias.trim()}
+            className={`mt-2 w-full rounded-lg border px-3 py-2 text-xs disabled:opacity-40 ${
+              viaAlias ? 'border-accent bg-accent/10 font-medium text-accent' : 'border-line text-secondary'
+            }`}
+          >
+            {viaAlias ? '✓ 使用别名访问（/oc/别名，凭据由服务器持有）' : '使用别名访问（需登录并同步到服务器）'}
+          </button>
+        </label>
+
+        <label className="block">
           <span className="mb-1 block text-xs text-secondary">备注</span>
           <input
             value={notes}
@@ -201,8 +271,12 @@ export default function BackendFormPage() {
           <button onClick={() => navigate(-1)} className="flex-1 rounded-lg border border-line py-2.5 text-sm">
             取消
           </button>
-          <button onClick={save} className="flex-1 rounded-lg bg-accent py-2.5 text-sm font-medium text-white">
-            保存
+          <button
+            onClick={() => void save()}
+            disabled={busy}
+            className="flex-1 rounded-lg bg-accent py-2.5 text-sm font-medium text-white disabled:opacity-50"
+          >
+            {busy ? '注册中…' : '保存'}
           </button>
         </div>
       </div>

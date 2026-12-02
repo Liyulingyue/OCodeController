@@ -5,6 +5,10 @@ export interface BackendRef {
   url: string;
   username?: string;
   authToken?: string;
+  /** 别名：已登录且已同步到服务端时，可走 /oc/<alias>（凭据由服务端注入） */
+  alias?: string;
+  /** 是否启用别名式访问 */
+  viaAlias?: boolean;
 }
 
 export interface OpenCodeSession {
@@ -118,6 +122,8 @@ export interface SyncBackendPayload {
   username: string | null;
   auth_token: string | null;
   remark: string | null;
+  /** 别名（用户内唯一）：服务端用它做 /oc/<alias> 转发；老服务端忽略此字段 */
+  alias?: string | null;
 }
 
 export interface SyncSessionPayload {

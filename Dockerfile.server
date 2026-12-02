@@ -16,6 +16,9 @@ FROM rust:1-slim AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential pkg-config musl-tools \
     && rm -rf /var/lib/apt/lists/*
+# 官方 rustup 源在部分网络下极慢，可用 --build-arg RUSTUP_DIST_SERVER=... 换镜像
+ARG RUSTUP_DIST_SERVER=https://static.rust-lang.org
+ENV RUSTUP_DIST_SERVER=${RUSTUP_DIST_SERVER}
 RUN rustup target add x86_64-unknown-linux-musl
 WORKDIR /app
 COPY server/Cargo.toml server/Cargo.lock ./

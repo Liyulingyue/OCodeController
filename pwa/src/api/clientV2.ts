@@ -10,7 +10,7 @@ import type {
 import type {
   HealthResult, MessagePage, PermissionRequest, ProtocolClient,
 } from './protocol';
-import { authHeaders, baseUrl, OpenCodeApiError, parseModelRef } from './util';
+import { authHeaders, backendUrl, OpenCodeApiError, parseModelRef } from './util';
 
 // ---- v2 原始类型（只声明用到的字段） ----
 
@@ -94,7 +94,7 @@ async function v2Fetch(
     init.signal.addEventListener('abort', () => controller.abort(), { once: true });
   }
   try {
-    const res = await fetch(baseUrl(backend.url) + path, {
+    const res = await fetch(backendUrl(backend) + path, {
       ...init,
       headers: { ...authHeaders(backend, Boolean(init.body)), ...(init.headers ?? {}) },
       signal: controller.signal,
@@ -229,7 +229,7 @@ export const clientV2: ProtocolClient = {
   async health(backend): Promise<HealthResult> {
     let res: Response;
     try {
-      res = await fetch(baseUrl(backend.url) + '/api/info', {
+      res = await fetch(backendUrl(backend) + '/api/info', {
         headers: authHeaders(backend),
         signal: AbortSignal.timeout(5000),
       });

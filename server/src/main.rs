@@ -51,10 +51,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Db::open(&config.db)?;
 
     // 关闭自动解压：响应原样透传（含 content-encoding），SSE 才不会被破坏
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(600))
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .build()?;
+        .pool_idle_timeout(std::time::Duration::from_secs(90));
+    // 信任自签 https 上游：--upstream-ca（推荐）或 --insecure-upstream（跳过校验）
+    for path in &config.upstream_cas {
+        let path = path.trim();
+        if path.is_empty() {
+            continue;
+        }
+        let pem = std::fs::read(path).map_err(|e| {
+            tracing::error!(path, error = %e, "读取上游 CA 证书失败");
+            e
+        })?;
+        let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| {
+            tracing::error!(path, error = %e, "解析上游 CA 证书失败");
+            e
+        })?;
+        tracing::info!(path, "已信任上游 CA 证书");
+        builder = builder.add_root_certificate(cert);
+    }
+    if config.insecure_upstream {
+        tracing::warn!("已启用 --insecure-upstream：上游 TLS 证书不做校验（仅限受控内网）");
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    let client = builder.build()?;
 
     let state = AppState { config: config.clone(), db, client };
 
@@ -166,11 +187,17 @@ async fn fallback(
 }
 
 /// CORS：与旧版一致（回显来源 + 允许凭据）
+/// 额外放行 `X-Proxy-Token`（反代访问密钥，请求头）与 `X-Proxy-Target` 兼容位
 fn cors_layer(config: &Config) -> CorsLayer {
     let origins = config.cors_origin_list();
     let layer = CorsLayer::new()
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::PATCH, Method::OPTIONS])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::HeaderName::from_static("x-proxy-token"),
+        ])
         .allow_credentials(true)
         .max_age(std::time::Duration::from_secs(600));
     if origins.iter().any(|o| o == "*") {

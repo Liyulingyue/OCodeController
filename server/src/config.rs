@@ -66,6 +66,20 @@ pub struct Config {
     /// off=禁用地址式转发（只认 --upstream 名与云端登记的后端 id）
     #[arg(long, env = "OC_TARGET_POLICY", default_value = "any")]
     pub oc_target_policy: String,
+
+    /// 反代访问密钥（可选）：地址式 / 静态上游转发时，请求必须带 `X-Proxy-Token` 头且匹配。
+    /// 用途：反代一旦暴露到公网，地址式转发就等于"开放代理"，用此密钥限制使用者。
+    /// （用户自己的后端走别名式时用账户 JWT 验证，不需要此密钥。）
+    #[arg(long, env = "PROXY_TOKEN")]
+    pub proxy_token: Option<String>,
+
+    /// 上游 CA 证书（PEM）：信任自签 https 的 opencode。可重复传，也可用逗号分隔。
+    #[arg(long = "upstream-ca", value_name = "PATH", value_delimiter = ',', env = "UPSTREAM_CAS")]
+    pub upstream_cas: Vec<String>,
+
+    /// 跳过上游 TLS 证书校验（仅限受控内网；与 --upstream-ca 二选一，安全性更差）
+    #[arg(long, env = "INSECURE_UPSTREAM")]
+    pub insecure_upstream: bool,
 }
 
 /// 地址式转发的准入策略
@@ -135,6 +149,11 @@ impl Config {
             "private" | "lan" | "internal" => TargetPolicy::Private,
             _ => TargetPolicy::Any,
         }
+    }
+
+    /// 反代访问密钥（未配置 → 不做门禁）
+    pub fn proxy_token(&self) -> Option<&str> {
+        self.proxy_token.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
 
     /// 取某个具名上游的凭据（配置了才有）

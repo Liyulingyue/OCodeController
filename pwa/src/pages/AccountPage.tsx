@@ -8,7 +8,7 @@ import { useBackends } from '../stores/backends';
 import { useSessions } from '../stores/sessions';
 import { useSettings, type DarkMode, type HistoryLoadMode, type ProxyMode } from '../stores/settings';
 import { THEME_NAMES } from '../theme/themes';
-import type { SyncPayload } from '../api/types';
+import { buildSyncPayload } from '../api/syncPayload';
 
 type Panel = 'login' | 'register';
 
@@ -51,7 +51,10 @@ function PlanBadge({ plan }: { plan: string }) {
 }
 
 export default function AccountPage() {
-  const { token, user, serverUrl, expired, login, register, refreshMe, redeem, logout, setServerUrl, clearExpired } = useAuth();
+  const {
+    token, user, serverUrl, proxyToken, expired, login, register, refreshMe, redeem, logout,
+    setServerUrl, setProxyToken, clearExpired,
+  } = useAuth();
   const backends = useBackends((s) => s.backends);
   const sessions = useSessions((s) => s.sessions);
   const settings = useSettings();
@@ -143,31 +146,6 @@ export default function AccountPage() {
     }
   }
 
-  function buildSyncPayload(): SyncPayload {
-    return {
-      backends: backends.map((b) => ({
-        id: b.id,
-        backend_url: b.url,
-        username: b.username || null,
-        auth_token: b.authToken || null,
-        remark: b.notes || null,
-      })),
-      sessions: sessions.map((s) => {
-        const backend = backends.find((b) => b.id === s.backendId);
-        return {
-          id: s.id,
-          title: s.title || null,
-          backend_url: backend?.url ?? null,
-          backend_id: s.backendId || null,
-          directory: s.directory || null,
-          remote_session_id: s.remoteSessionId ?? null,
-          preferred_model: s.preferredModel ?? null,
-          last_access: new Date(s.lastAccess).toISOString(),
-        };
-      }),
-    };
-  }
-
   async function pushSync() {
     setNotice(null);
     if (!token) {
@@ -176,7 +154,7 @@ export default function AccountPage() {
     }
     setBusy(true);
     try {
-      await accountApi.pushSync(serverUrl, token, buildSyncPayload());
+      await accountApi.pushSync(serverUrl, token, buildSyncPayload(backends, sessions));
       setNotice({ kind: 'ok', text: `已保存 ${backends.length} 个后端，${sessions.length} 个会话` });
     } catch (e) {
       setNotice({ kind: 'err', text: errorText(e) });
@@ -209,6 +187,8 @@ export default function AccountPage() {
           username: rb.username || '',
           authToken: rb.auth_token || '',
           notes: rb.remark || '',
+          alias: rb.alias || undefined,
+          viaAlias: Boolean(rb.alias),
         });
         addedBackends++;
       }
@@ -273,6 +253,19 @@ export default function AccountPage() {
           这个地址就是账户服务器：注册登录 / 云同步走它，聊天流量也可经它转发到 http 后端。
           改地址会清除登录态。
         </p>
+
+        <div className="mt-3">
+          <input
+            value={proxyToken}
+            onChange={(e) => setProxyToken(e.target.value)}
+            placeholder="访问密钥（服务端配置了 --proxy-token 时填）"
+            className="w-full rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
+            autoComplete="off"
+          />
+          <p className="mt-1 text-[11px] leading-relaxed text-muted">
+            可选。反代暴露在公网时用它限制使用者（随请求带 X-Proxy-Token 头）。
+          </p>
+        </div>
 
         <div className="mt-3 flex gap-2">
           {PROXY_OPTIONS.map((opt) => (

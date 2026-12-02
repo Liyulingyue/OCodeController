@@ -1,6 +1,8 @@
 // API 层共享工具：UTF-8 安全的 base64、鉴权头、错误类型
 import type { BackendRef } from './types';
-import { transportUrl } from './transport';
+import { backendUrl, toBase64Utf8, transportHeaders } from './transport';
+
+export { toBase64Utf8 };
 
 export class OpenCodeApiError extends Error {
   constructor(message: string, public status?: number) {
@@ -8,32 +10,26 @@ export class OpenCodeApiError extends Error {
   }
 }
 
-export function toBase64Utf8(input: string): string {
-  const bytes = new TextEncoder().encode(input);
-  let bin = '';
-  bytes.forEach((b) => { bin += String.fromCharCode(b); });
-  return btoa(bin);
+/**
+ * 请求头（模式感知）：
+ *  - 别名式（已登录 + 有别名）：账户令牌 Bearer，凭据由服务端注入
+ *  - 地址式：opencode 凭据 Basic
+ *  - 可选：反代访问密钥 X-Proxy-Token
+ */
+export function authHeaders(backend: BackendRef, hasBody = false): Record<string, string> {
+  return transportHeaders(backend, hasBody);
 }
 
-export function authHeaders(backend: BackendRef, hasBody = false): Record<string, string> {
-  const headers: Record<string, string> = {};
-  // 仅在有请求体时携带 Content-Type：GET 保持"简单请求"，避免无谓的 CORS 预检
-  if (hasBody) headers['Content-Type'] = 'application/json';
-  if (backend.authToken) {
-    const username = backend.username || 'opencode';
-    headers['Authorization'] = 'Basic ' + toBase64Utf8(`${username}:${backend.authToken}`);
-  }
-  return headers;
+/** 去尾斜杠 */
+export function baseUrl(url: string): string {
+  return url.replace(/\/+$/, '');
 }
 
 /**
- * 后端地址 → 实际请求地址（去尾斜杠）。
- * 配置了反代服务时，这里把真实地址包装成 `<反代根>/oc/<base64url(地址)>`，
- * 所有 opencode 调用都经过本函数，因此页面/适配层无需感知反代。
+ * 后端 → 实际请求基址。
+ * 所有 opencode 调用都经过这里，因此页面/适配层无需感知反代与别名。
  */
-export function baseUrl(url: string): string {
-  return transportUrl(url);
-}
+export { backendUrl };
 
 /** 把 "provider/model" 字符串拆开；不符合格式返回 undefined */
 export function parseModelRef(model?: string): { providerID: string; modelID: string } | undefined {

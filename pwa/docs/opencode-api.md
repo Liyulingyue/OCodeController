@@ -132,6 +132,11 @@ cursor 是 base64url 的 `{id, order, direction}`，`direction` 相对 **`order`
 `GET|PUT /api/sync`（PUT 客户端权威全量替换；GET 拉 取 merge-add-only）。
 账户服务器地址由用户在「我的」页填写（`auth.serverUrl`，默认空；该地址同时充当 opencode 反代出口）。
 
+后端配置新增可选字段 `alias`（用户内唯一，字母/数字/`-`/`_`，≤32 字符）：
+登记到服务端后可用 `/oc/<alias>/…` 访问——反代按账户 JWT（`Authorization: Bearer`）
+识别用户、查 `backend_configs(user_id, alias)` 并注入登记的 opencode 凭据。
+客户端的 Bearer 令牌不会转发给 opencode。未带令牌的请求 → 401。
+
 ---
 
 ## 附录 A：v1 协议（旧版 opencode，`opencode web --port` 启动）

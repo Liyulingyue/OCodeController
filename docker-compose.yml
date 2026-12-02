@@ -12,17 +12,20 @@ services:
     image: ocode-pwa:latest
     container_name: ocode-pwa
     ports:
-      - "16080:80"
+      - "16082:80"
     restart: unless-stopped
 
   server:
     build:
       context: .
       dockerfile: Dockerfile.server
+      args:
+        # 国内网络可改成镜像源，如 https://mirrors.aliyun.com/rustup
+        RUSTUP_DIST_SERVER: ${RUSTUP_DIST_SERVER:-https://static.rust-lang.org}
     image: ocode-server:latest
     container_name: ocode-server
     ports:
-      - "16082:8080"
+      - "16081:8080"
     volumes:
       # SQLite 库：命名卷，容器重建不丢数据
       - ocode-data:/data
