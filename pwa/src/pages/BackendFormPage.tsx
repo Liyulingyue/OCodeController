@@ -11,6 +11,21 @@ import { useBackends } from '../stores/backends';
 import { useSessions } from '../stores/sessions';
 import { useSettings } from '../stores/settings';
 
+/** 地址是否看起来是公网地址（用于提示"private 策略下需走别名"） */
+function looksPublic(url: string): boolean {
+  try {
+    const u = new URL(url.trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local')) return false;
+    if (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return false;
+    if (/^f[cd][0-9a-f]{2}:/i.test(h)) return false; // fc00::/7 唯一本地
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default function BackendFormPage() {
   const { id } = useParams();
   const editing = Boolean(id);
@@ -194,6 +209,13 @@ export default function BackendFormPage() {
                 ? '：所有请求都经它转发。'
                 : '：https 页面访问 http 后端时会自动经它转发（http 后端也能用）。'}
               填真实地址即可，无需手写 /oc/…
+            </p>
+          )}
+          {looksPublic(url) && (
+            <p className="mt-1.5 rounded-lg bg-page px-2.5 py-1.5 text-[11px] leading-snug text-secondary">
+              这是公网地址。若反代启用了 <code className="text-secondary">OC_TARGET_POLICY=private</code>
+              （只允许转发内网目标），直接转发会被拒——此时请勾选「用别名访问」，
+              由服务端按登记的别名转发；或把服务端策略改为 any。
             </p>
           )}
         </label>
