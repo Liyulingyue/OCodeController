@@ -1,7 +1,7 @@
 // 会话新建/编辑：后端选择、目录自动补全、远程会话绑定、模型选择
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import TopBar from '../components/TopBar';
+import PageHeader from '../components/PageHeader';
 import Sheet from '../components/Sheet';
 import { opencodeApi } from '../api/opencodeClient';
 import type { OpenCodeProviderModel, OpenCodeSession } from '../api/types';
@@ -267,7 +267,8 @@ export default function SessionFormPage() {
 
   return (
     <div className="flex h-full flex-col bg-page">
-      <TopBar
+      <PageHeader
+        back
         title={editing ? '编辑会话' : '新建会话'}
         right={
           editing && (

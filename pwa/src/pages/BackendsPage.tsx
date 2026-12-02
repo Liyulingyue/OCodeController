@@ -1,6 +1,7 @@
 // 后端管理：列表
 import { Link, useNavigate } from 'react-router';
 import { useBackends } from '../stores/backends';
+import PageHeader from '../components/PageHeader';
 
 export default function BackendsPage() {
   const backends = useBackends((s) => s.backends);
@@ -8,14 +9,19 @@ export default function BackendsPage() {
 
   return (
     <div className="min-h-full">
-      <header className="pt-safe sticky top-0 z-20 flex items-center justify-between border-b border-line bg-surface px-4 pb-2 pt-3">
-        <h1 className="text-lg font-semibold">后端管理</h1>
-        <div className="flex items-center gap-3">
-          <Link to="/backends/new" className="text-xl text-accent" aria-label="新增后端">
+      <PageHeader
+        hideTitleOnDesktop
+        title="后端"
+        right={
+          <Link
+            to="/backends/new"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-xl text-accent transition-colors hover:bg-page"
+            aria-label="新增后端"
+          >
             ＋
           </Link>
-        </div>
-      </header>
+        }
+      />
 
       {backends.length === 0 ? (
         <div className="flex flex-col items-center gap-3 px-8 py-16 text-center">

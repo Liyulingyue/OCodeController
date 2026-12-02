@@ -15,4 +15,5 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-export const DESKTOP_QUERY = '(min-width: 1024px)';
+/** 主从双栏断点：920px 让紧凑平板横屏也能进双栏（对齐 HAPI 的 split 断点） */
+export const DESKTOP_QUERY = '(min-width: 920px)';

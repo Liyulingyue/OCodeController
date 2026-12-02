@@ -1,7 +1,7 @@
 // 后端新增/编辑表单（含连通测试 + 反代上游快捷选择）
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import TopBar from '../components/TopBar';
+import PageHeader from '../components/PageHeader';
 import { opencodeApi } from '../api/opencodeClient';
 import { accountApi } from '../api/accountClient';
 import { buildSyncPayload } from '../api/sync';
@@ -165,7 +165,7 @@ export default function BackendFormPage() {
 
   return (
     <div className="flex h-full flex-col bg-page">
-      <TopBar title={editing ? '编辑后端' : '新增后端'} />
+      <PageHeader back title={editing ? '编辑后端' : '新增后端'} />
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
         {upstreams.length > 0 && (
           <div className="rounded-lg border border-line-light bg-surface p-3">

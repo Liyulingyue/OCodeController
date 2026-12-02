@@ -12,14 +12,41 @@
   --color-muted: var(--oc-text-muted);
   --color-line: var(--oc-border);
   --color-line-light: var(--oc-border-light);
+  --color-hover: var(--oc-subtle-bg);
   --color-user-bubble: var(--oc-chat-user-bg);
+  --color-user-fg: var(--oc-chat-user-fg);
   --color-working: var(--oc-status-working);
   --color-unread: var(--oc-status-unread);
   --color-code-bg: var(--oc-code-bg);
+  --color-code-header: var(--oc-code-header-bg);
+  --color-code-header-fg: var(--oc-code-header-fg);
+  --color-inline-code: var(--oc-inline-code-bg);
+  --color-reasoning: var(--oc-reasoning-bg);
+  --color-tool: var(--oc-tool-bg);
+  --color-tool-hover: var(--oc-tool-hover-bg);
+  --color-quote-bg: var(--oc-md-quote-bg);
+  --color-quote-border: var(--oc-md-quote-border);
+  --color-table-bg: var(--oc-md-table-bg);
+  --color-table-head: var(--oc-md-table-head-bg);
 }
 
 html {
   height: 100%;
+}
+
+/* 内容列宽：列表页与详情页共享同一列宽，避免切换时标题/内容跳动 */
+:root {
+  --content-max-w: 960px;
+}
+@media (min-width: 1280px) {
+  :root {
+    --content-max-w: min(90%, 1200px);
+  }
+}
+.content-col {
+  margin-inline: auto;
+  width: 100%;
+  max-width: var(--content-max-w);
 }
 
 body {
@@ -43,15 +70,17 @@ body {
   padding-top: max(env(safe-area-inset-top), 0px);
 }
 
-/* ---- Markdown 内容（聊天助手气泡内） ---- */
+/* ---- Markdown 内容（聊天助手正文） ---- */
 .md-body {
   font-size: 15px;
-  line-height: 1.6;
+  line-height: 1.75;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
+.md-body > :first-child { margin-top: 0; }
+.md-body > :last-child { margin-bottom: 0; }
 .md-body p {
-  margin: 0.35em 0;
+  margin: 0.5em 0;
 }
 .md-body h1, .md-body h2, .md-body h3, .md-body h4 {
   font-weight: 600;
@@ -70,43 +99,68 @@ body {
   text-decoration: underline;
 }
 .md-body blockquote {
-  border-left: 3px solid var(--oc-border);
-  margin: 0.4em 0;
-  padding-left: 0.7em;
+  border-left: 3px solid var(--oc-md-quote-border);
+  background: var(--oc-md-quote-bg);
+  border-radius: 0 12px 12px 0;
+  margin: 0.6em 0;
+  padding: 0.6em 0.9em;
   color: var(--oc-text-secondary);
 }
 .md-body code {
-  background: var(--oc-code-bg);
-  border-radius: 4px;
-  padding: 0.1em 0.35em;
-  font-size: 0.875em;
+  background: var(--oc-inline-code-bg);
+  border-radius: 6px;
+  padding: 0.12em 0.38em;
+  font-size: 0.88em;
   font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
 }
 .md-body pre {
   background: var(--oc-code-bg);
   border: 1px solid var(--oc-border-light);
-  border-radius: 8px;
-  padding: 0.7em 0.9em;
+  border-radius: 12px;
+  padding: 0.75em 0.95em;
   overflow-x: auto;
-  margin: 0.5em 0;
+  margin: 0.6em 0;
 }
 .md-body pre code {
   background: transparent;
   padding: 0;
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 .md-body table {
-  border-collapse: collapse;
-  margin: 0.5em 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0.6em 0;
   font-size: 0.9em;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--oc-md-table-bg);
+  width: 100%;
 }
 .md-body th, .md-body td {
-  border: 1px solid var(--oc-border);
-  padding: 0.3em 0.6em;
+  border-bottom: 1px solid var(--oc-border-light);
+  padding: 0.45em 0.7em;
+  text-align: left;
 }
+.md-body th {
+  background: var(--oc-md-table-head-bg);
+  font-weight: 600;
+}
+.md-body tr:last-child td { border-bottom: none; }
 .md-body hr {
   border: none;
   border-top: 1px solid var(--oc-border);
   margin: 0.8em 0;
+}
+
+/* ---- 消息操作行：桌面 hover 才显形，触屏常驻 ---- */
+@media (hover: hover) and (pointer: fine) {
+  .msg-actions {
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  .group:hover .msg-actions,
+  .group:focus-within .msg-actions {
+    opacity: 1;
+  }
 }

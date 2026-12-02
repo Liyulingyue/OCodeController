@@ -9,7 +9,7 @@
 
 export interface Palette {
   accent: string;
-  bgPrimary: string;   // 页面背景
+  bgPrimary: string;   // 页面背景（外壳/侧栏）
   bgSecondary: string; // 次级背景（聊天区）
   surface: string;     // 卡片/输入框
   textPrimary: string;
@@ -17,10 +17,23 @@ export interface Palette {
   textMuted: string;
   border: string;
   borderLight: string;
+  /** 悬停/浅填充底色 */
+  subtleBg: string;
   chatUserBg: string;  // 用户气泡
+  chatUserFg: string;  // 用户气泡文字
   statusWorking: string;
   statusUnread: string;
-  codeBg: string;      // 行内代码/代码块背景
+  codeBg: string;        // 代码块底
+  codeHeaderBg: string;  // 代码块头部
+  codeHeaderFg: string;
+  inlineCodeBg: string;  // 行内代码底
+  reasoningBg: string;   // 思考块底
+  toolBg: string;        // 工具卡底
+  toolHoverBg: string;
+  mdQuoteBg: string;
+  mdQuoteBorder: string;
+  mdTableBg: string;
+  mdTableHeadBg: string;
 }
 
 /** 默认强调色：黑（浅色模式下 → 白底黑字） */
@@ -48,20 +61,34 @@ export const LEGACY_THEME_COLORS: Record<string, string> = {
   薰衣草: '#9B59B6',
 };
 
-/** 白色（中性浅色，不带色相） */
+/** 白色（中性浅色，对齐 HAPI：白底 + 中性灰组件面） */
 const WHITE: Omit<Palette, 'accent'> = {
-  bgPrimary: '#F5F5F5', bgSecondary: '#EBEBEB', surface: '#FFFFFF',
-  textPrimary: '#1F1F1F', textSecondary: '#6B6B6B', textMuted: '#A3A3A3',
-  border: '#E3E3E3', borderLight: '#EFEFEF', chatUserBg: '#95EC69',
-  statusWorking: '#2196F3', statusUnread: '#FF3B30', codeBg: '#F2F2F2',
+  bgPrimary: '#FFFFFF', bgSecondary: '#F7F7F8', surface: '#FFFFFF',
+  textPrimary: '#111827', textSecondary: '#6B7280', textMuted: '#9CA3AF',
+  border: 'rgba(15,23,42,0.10)', borderLight: 'rgba(15,23,42,0.06)',
+  subtleBg: 'rgba(15,23,42,0.04)',
+  chatUserBg: '#F2F4F6', chatUserFg: '#24292F',
+  statusWorking: '#2196F3', statusUnread: '#FF3B30',
+  codeBg: '#F5F6F7', codeHeaderBg: '#ECEFF2', codeHeaderFg: '#717784',
+  inlineCodeBg: '#EBECEF',
+  reasoningBg: '#F2F4F6', toolBg: '#F2F4F6', toolHoverBg: '#E9EDF2',
+  mdQuoteBg: '#F1F3F5', mdQuoteBorder: '#C9D0D8',
+  mdTableBg: '#F5F6F7', mdTableHeadBg: '#ECEFF2',
 };
 
-/** 黑色（中性深色，近黑，不带色相） */
+/** 黑色（中性深色，对齐 HAPI 深色档） */
 const BLACK: Omit<Palette, 'accent'> = {
-  bgPrimary: '#0E0E0E', bgSecondary: '#161616', surface: '#1C1C1C',
-  textPrimary: '#EDEDED', textSecondary: '#9E9E9E', textMuted: '#6A6A6A',
-  border: '#2A2A2A', borderLight: '#202020', chatUserBg: '#2A2A2A',
-  statusWorking: '#60A5FA', statusUnread: '#F87171', codeBg: '#171717',
+  bgPrimary: '#1C1C1E', bgSecondary: '#141416', surface: '#2C2C2E',
+  textPrimary: '#F5F5F7', textSecondary: '#A1A1AA', textMuted: '#71717A',
+  border: 'rgba(255,255,255,0.10)', borderLight: 'rgba(255,255,255,0.06)',
+  subtleBg: 'rgba(255,255,255,0.06)',
+  chatUserBg: '#2C2C2E', chatUserFg: '#F5F7FA',
+  statusWorking: '#60A5FA', statusUnread: '#F87171',
+  codeBg: '#232326', codeHeaderBg: '#2E2E33', codeHeaderFg: '#C4CBD6',
+  inlineCodeBg: '#2A2A2E',
+  reasoningBg: '#232326', toolBg: '#232326', toolHoverBg: '#2E2E33',
+  mdQuoteBg: '#232326', mdQuoteBorder: '#3A3A40',
+  mdTableBg: '#232326', mdTableHeadBg: '#2E2E33',
 };
 
 // ---- 颜色工具 ----
@@ -149,10 +176,22 @@ const CSS_VAR_MAP: Array<[keyof Palette, string]> = [
   ['textMuted', '--oc-text-muted'],
   ['border', '--oc-border'],
   ['borderLight', '--oc-border-light'],
+  ['subtleBg', '--oc-subtle-bg'],
   ['chatUserBg', '--oc-chat-user-bg'],
+  ['chatUserFg', '--oc-chat-user-fg'],
   ['statusWorking', '--oc-status-working'],
   ['statusUnread', '--oc-status-unread'],
   ['codeBg', '--oc-code-bg'],
+  ['codeHeaderBg', '--oc-code-header-bg'],
+  ['codeHeaderFg', '--oc-code-header-fg'],
+  ['inlineCodeBg', '--oc-inline-code-bg'],
+  ['reasoningBg', '--oc-reasoning-bg'],
+  ['toolBg', '--oc-tool-bg'],
+  ['toolHoverBg', '--oc-tool-hover-bg'],
+  ['mdQuoteBg', '--oc-md-quote-bg'],
+  ['mdQuoteBorder', '--oc-md-quote-border'],
+  ['mdTableBg', '--oc-md-table-bg'],
+  ['mdTableHeadBg', '--oc-md-table-head-bg'],
 ];
 
 export function applyThemeToDocument(dark: boolean, accent: string): void {

@@ -1,6 +1,7 @@
 // 会话列表：工作状态蓝点 / 未读红点+计数 / 草稿标记 / 可展开的子会话（agent 派生的子代理）
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
+import PageHeader from '../components/PageHeader';
 import { useSessions } from '../stores/sessions';
 import { useBackends } from '../stores/backends';
 import { opencodeApi } from '../api/opencodeClient';
@@ -81,12 +82,19 @@ export default function SessionsPage() {
 
   return (
     <div className="min-h-full">
-      <header className="pt-safe sticky top-0 z-20 flex items-center justify-between border-b border-line bg-surface px-4 pb-2 pt-3">
-        <h1 className="text-lg font-semibold">会话</h1>
-        <Link to="/sessions/new" className="text-xl text-accent" aria-label="新建会话">
-          ＋
-        </Link>
-      </header>
+      <PageHeader
+        hideTitleOnDesktop
+        title="会话"
+        right={
+          <Link
+            to="/sessions/new"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-xl text-accent transition-colors hover:bg-page"
+            aria-label="新建会话"
+          >
+            ＋
+          </Link>
+        }
+      />
 
       {backends.length === 0 ? (
         <div className="flex flex-col items-center gap-3 px-8 py-16 text-center">
