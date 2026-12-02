@@ -38,6 +38,11 @@ export default function ChatPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const meta = useSessions((s) => s.sessions.find((x) => x.id === id));
+  // 顶栏副标题用后端名（比目录更有辨识度）；未绑定时回退目录
+  const backendLabel = (() => {
+    const b = useBackends.getState().backends.find((x) => x.id === meta?.backendId);
+    return b ? b.notes || b.url : meta?.directory || '';
+  })();
   const backend = useBackends((s) => s.backends.find((b) => b.id === meta?.backendId));
 
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -611,7 +616,7 @@ export default function ChatPage() {
     <div className="flex h-full flex-col bg-subtle">
       <TopBar
         title={meta.title}
-        subtitle={`${meta.directory}${sseConnected ? '' : ' · 未连接事件流'}`}
+        subtitle={`${backendLabel}${sseConnected ? '' : ' · 未连接事件流'}`}
         right={
           <button onClick={() => navigate(`/sessions/${id}/edit`)} className="px-1 text-lg text-secondary" aria-label="会话设置">
             ⋯
@@ -638,7 +643,14 @@ export default function ChatPage() {
         </div>
         <div className="mx-auto flex w-full max-w-[760px] flex-col gap-1 pb-3 pt-1">
           {shown.map((m) => <MessageView key={m.id} message={m} />)}
-        </div>      </div>
+        </div>
+        {shown.length === 0 && (
+          <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 px-8 text-center">
+            <p className="text-sm text-muted">还没有消息</p>
+            <p className="mt-1 text-[12px] text-muted/80">在下方输入指令开始对话</p>
+          </div>
+        )}
+      </div>
 
       {/* 权限审批弹层 */}
       <Sheet open={!!permission} title="权限请求" onClose={() => setPermission(null)}>

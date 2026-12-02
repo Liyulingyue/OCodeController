@@ -15,6 +15,7 @@ import {
 } from '../stores/settings';
 import { THEME_NAMES } from '../theme/themes';
 import { previewSync, pullSync as doPull, pushSync as doPush, type SyncPreview } from '../api/sync';
+import SegmentedControl from '../components/SegmentedControl';
 
 type Panel = 'login' | 'register';
 
@@ -33,19 +34,19 @@ const DARK_OPTIONS: Array<{ value: DarkMode; label: string }> = [
 ];
 
 const LOAD_OPTIONS: Array<{ value: HistoryLoadMode; label: string; hint: string }> = [
-  { value: 'all', label: '全部消息', hint: '一次拉取完整历史' },
-  { value: 'latest', label: '仅最新 20 条', hint: '仅拉取最近 20 条，上滑加载更早' },
+  { value: 'all', label: '全部', hint: '一次拉取完整历史' },
+  { value: 'latest', label: '最近 20 条', hint: '只拉最近的，上滑再加载更早的' },
 ];
 
-const SYNC_MODES: Array<{ value: SyncMode; label: string }> = [
-  { value: 'off', label: '关闭' },
-  { value: 'manual', label: '手动' },
-  { value: 'auto', label: '自动' },
+const SYNC_MODES: Array<{ value: SyncMode; label: string; hint: string }> = [
+  { value: 'off', label: '关闭', hint: '不与服务器同步任何内容' },
+  { value: 'manual', label: '手动', hint: '点按钮才上传/拉取' },
+  { value: 'auto', label: '自动', hint: '本机配置变更后自动上传' },
 ];
 
 const PULL_STRATEGIES: Array<{ value: PullStrategy; label: string; hint: string }> = [
-  { value: 'merge', label: '合并', hint: '只补充本机缺失的项' },
-  { value: 'overwrite', label: '覆盖', hint: '服务端覆盖本机同 id 的项' },
+  { value: 'merge', label: '合并', hint: '只补充本机缺失的项，不动已有内容' },
+  { value: 'overwrite', label: '覆盖', hint: '服务端的内容会覆盖本机同 id 的项' },
 ];
 
 /** 一行开关（带说明） */
@@ -87,7 +88,7 @@ function ToggleRow({
 
 const PROXY_OPTIONS: Array<{ value: ProxyMode; label: string; hint: string }> = [
   { value: 'off', label: '关闭', hint: '永不经过服务器，直接连后端' },
-  { value: 'auto', label: '自动', hint: 'https 页面访问 http 后端时自动经服务器转发' },
+  { value: 'auto', label: '自动', hint: '仅 https 页面访问 http 后端时经服务器转发（混合内容会被浏览器拦）' },
   { value: 'always', label: '始终', hint: '所有 opencode 流量都经服务器转发（后端是 https 但缺 CORS 时用）' },
 ];
 
@@ -95,7 +96,8 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   return (
     <section className="mx-3 mt-3 rounded-xl border border-line-light bg-surface p-4">
       <h2 className="mb-3 text-xs font-medium text-secondary">{title}</h2>
-      {children}
+      {/* 宽屏下不让表单无限拉长，保持可读的行宽 */}
+      <div className="max-w-xl">{children}</div>
     </section>
   );
 }
@@ -123,6 +125,7 @@ export default function AccountPage() {
   const [redeemCode, setRedeemCode] = useState('');
   const [serverDraft, setServerDraft] = useState(serverUrl);
   const [preview, setPreview] = useState<SyncPreview | null>(null);
+  const [showToken, setShowToken] = useState(false);
 
   useEffect(() => {
     setServerDraft(serverUrl);
@@ -263,16 +266,15 @@ export default function AccountPage() {
             inputMode="url"
           />
           <button
-            className="shrink-0 rounded-lg bg-accent px-3 text-sm text-white disabled:opacity-50"
+            className="shrink-0 rounded-lg bg-accent px-3 text-sm text-white disabled:bg-line disabled:text-muted"
             onClick={saveServer}
             disabled={serverDraft.trim().replace(/\/+$/, '') === serverUrl}
           >
             保存
           </button>
         </div>
-        <p className="mt-2 text-[11px] leading-relaxed text-muted">
-          这个地址就是账户服务器：注册登录 / 云同步走它，聊天流量也可经它转发到 http 后端。
-          改地址会清除登录态。
+        <p className="mt-1.5 text-[11px] leading-snug text-muted">
+          账户服务器与反代是同一个地址。改地址会清除登录态。
         </p>
 
         <div className="mt-4">
@@ -280,37 +282,35 @@ export default function AccountPage() {
             反代密钥
             <span className="ml-1 text-[10px] font-normal text-muted">（可选，服务端配了才填）</span>
           </p>
-          <input
-            value={proxyToken}
-            onChange={(e) => setProxyToken(e.target.value)}
-            placeholder="反代密钥（服务端配了就填）"
-            className="w-full rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
-            autoComplete="off"
-          />
-          <p className="mt-1 text-[11px] leading-relaxed text-muted">
-            这台反代的钥匙：服务端用 <code className="text-secondary">--proxy-token</code> /
-            <code className="text-secondary">--proxy-token-file</code> 配置后，在这里填同一个值。
-            填了请求就带 <code className="text-secondary">X-Proxy-Token</code> 头；
-            服务端没配密钥则留空即可。
+          <div className="flex gap-2">
+            <input
+              type={showToken ? 'text' : 'password'}
+              value={proxyToken}
+              onChange={(e) => setProxyToken(e.target.value)}
+              placeholder="留空 = 不启用门禁"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              onClick={() => setShowToken((v) => !v)}
+              className="shrink-0 rounded-lg border border-line px-3 text-xs text-secondary"
+            >
+              {showToken ? '隐藏' : '显示'}
+            </button>
+          </div>
+          <p className="mt-1 text-[11px] leading-snug text-muted">
+            这台反代的钥匙。服务端用 <code className="text-secondary">--proxy-token</code> 配置后填同一个值；
+            填错则所有转发都会被拒绝。服务端没配就留空。
           </p>
         </div>
 
-        <div className="mt-3 flex gap-2">
-          {PROXY_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => settings.setProxyMode(opt.value)}
-              className={`flex-1 rounded-lg border p-2 text-left text-xs ${
-                settings.proxyMode === opt.value
-                  ? 'border-accent bg-accent/10 font-medium text-accent'
-                  : 'border-line text-secondary'
-              }`}
-            >
-              <span className="block">{opt.label}</span>
-              <span className="mt-0.5 block text-[10px] font-normal opacity-70">{opt.hint}</span>
-            </button>
-          ))}
-        </div>
+        <p className="mb-1.5 mt-4 text-xs text-secondary">反代模式</p>
+        <SegmentedControl
+          options={PROXY_OPTIONS}
+          value={settings.proxyMode}
+          onChange={settings.setProxyMode}
+        />
       </Section>
 
       {!token ? (
@@ -416,21 +416,11 @@ export default function AccountPage() {
               <p className="mb-2 text-xs font-medium text-secondary">云同步</p>
 
               <p className="mb-1.5 text-[11px] text-muted">同步方式</p>
-              <div className="flex gap-2">
-                {SYNC_MODES.map((opt) => (
-                  <button
-                    key={opt.value}
-                    onClick={() => settings.setSyncMode(opt.value)}
-                    className={`flex-1 rounded-lg border py-2 text-xs ${
-                      settings.syncMode === opt.value
-                        ? 'border-accent bg-accent/10 font-medium text-accent'
-                        : 'border-line text-secondary'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl
+                options={SYNC_MODES}
+                value={settings.syncMode}
+                onChange={settings.setSyncMode}
+              />
 
               <p className="mb-1.5 mt-3 text-[11px] text-muted">同步内容</p>
               <div className="space-y-1">
@@ -461,21 +451,11 @@ export default function AccountPage() {
               </div>
 
               <p className="mb-1.5 mt-3 text-[11px] text-muted">拉取策略</p>
-              <div className="flex gap-2">
-                {PULL_STRATEGIES.map((opt) => (
-                  <button
-                    key={opt.value}
-                    onClick={() => settings.setPullStrategy(opt.value)}
-                    className={`flex-1 rounded-lg border py-2 text-xs ${
-                      settings.pullStrategy === opt.value
-                        ? 'border-accent bg-accent/10 font-medium text-accent'
-                        : 'border-line text-secondary'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl
+                options={PULL_STRATEGIES}
+                value={settings.pullStrategy}
+                onChange={settings.setPullStrategy}
+              />
 
               {preview && (
                 <p className="mt-3 rounded-lg bg-page px-3 py-2 text-[11px] text-secondary">
@@ -532,43 +512,22 @@ export default function AccountPage() {
       </Section>
 
       <Section title="颜色深浅">
-        <div className="flex gap-2">
-          {DARK_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => settings.setDarkMode(opt.value)}
-              className={`flex-1 rounded-lg border py-2 text-xs ${
-                settings.darkMode === opt.value
-                  ? 'border-accent bg-accent/10 font-medium text-accent'
-                  : 'border-line text-secondary'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          options={DARK_OPTIONS}
+          value={settings.darkMode}
+          onChange={settings.setDarkMode}
+        />
       </Section>
 
       <Section title="聊天展示模式">
-        <div className="flex gap-2">
-          {[
-            { value: true, label: '沉浸模式', hint: '只显示内容' },
-            { value: false, label: '完整模式', hint: '显示用户名/时间/模型' },
-          ].map((opt) => (
-            <button
-              key={opt.label}
-              onClick={() => settings.setImmersive(opt.value)}
-              className={`flex-1 rounded-lg border p-2 text-xs ${
-                settings.immersive === opt.value
-                  ? 'border-accent bg-accent/10 font-medium text-accent'
-                  : 'border-line text-secondary'
-              }`}
-            >
-              <span className="block">{opt.label}</span>
-              <span className="mt-0.5 block text-[10px] font-normal opacity-70">{opt.hint}</span>
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          options={[
+            { value: 'immersive' as const, label: '沉浸', hint: '只显示消息内容' },
+            { value: 'full' as const, label: '完整', hint: '额外显示用户名、时间与模型' },
+          ]}
+          value={settings.immersive ? 'immersive' : 'full'}
+          onChange={(v: 'immersive' | 'full') => settings.setImmersive(v === 'immersive')}
+        />
       </Section>
 
       <Section title="输出框渲染">
@@ -592,21 +551,11 @@ export default function AccountPage() {
       </Section>
 
       <Section title="历史消息加载">
-        <div className="space-y-1.5">
-          {LOAD_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => settings.setHistoryLoadMode(opt.value)}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-page"
-            >
-              <span className={`h-4 w-4 rounded-full border ${settings.historyLoadMode === opt.value ? 'border-accent bg-accent' : 'border-line'}`} />
-              <span className="min-w-0">
-                <span className="block">{opt.label}</span>
-                <span className="block text-[11px] text-muted">{opt.hint}</span>
-              </span>
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          options={LOAD_OPTIONS}
+          value={settings.historyLoadMode}
+          onChange={settings.setHistoryLoadMode}
+        />
       </Section>
 
       <Section title="用户名显示">

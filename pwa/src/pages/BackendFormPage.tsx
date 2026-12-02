@@ -177,8 +177,9 @@ export default function BackendFormPage() {
             </div>
           </div>
         )}
+        <p className="mb-2 text-xs font-medium text-secondary">连接</p>
         <label className="block">
-          <span className="mb-1 block text-xs text-secondary">后端地址</span>
+          <span className="mb-1 block text-[11px] text-muted">后端地址（opencode 的真实地址）</span>
           <input
             value={url}
             onChange={(e) => setUrl(e.target.value)}
@@ -215,9 +216,10 @@ export default function BackendFormPage() {
             className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm outline-none focus:border-accent"
           />
         </label>
+        <p className="mb-2 mt-5 text-xs font-medium text-secondary">别名与同步</p>
         <label className="block">
-          <span className="mb-1 block text-xs text-secondary">
-            别名（可选，字母/数字/-/_）：{alias && '已启用' }
+          <span className="mb-1 block text-[11px] text-muted">
+            别名（字母/数字/-/_，≤32 字符）：登录后可用 <code className="text-secondary">/oc/别名</code> 访问
           </span>
           <input
             value={alias}
@@ -225,23 +227,23 @@ export default function BackendFormPage() {
             placeholder="如 nuc1"
             className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm outline-none focus:border-accent"
           />
-          <button
-            type="button"
-            onClick={() => setViaAlias((v) => !v)}
-            disabled={!alias.trim()}
-            className={`mt-2 w-full rounded-lg border px-3 py-2 text-xs disabled:opacity-40 ${
-              viaAlias ? 'border-accent bg-accent/10 font-medium text-accent' : 'border-line text-secondary'
-            }`}
-          >
-            {viaAlias ? '✓ 使用别名访问（/oc/别名，凭据由服务器持有）' : '使用别名访问（需登录并同步到服务器）'}
-          </button>
         </label>
+        <button
+          type="button"
+          onClick={() => setViaAlias((v) => !v)}
+          disabled={!alias.trim()}
+          className={`mt-2 w-full rounded-lg border px-3 py-2 text-xs disabled:opacity-40 ${
+            viaAlias ? 'border-accent/60 bg-accent/5 text-accent' : 'border-line text-secondary'
+          }`}
+        >
+          {viaAlias ? '✓ 用别名访问（凭据由服务器持有）' : '用别名访问（需登录并同步到服务器）'}
+        </button>
 
         <button
           type="button"
           onClick={() => setSyncEnabled((v) => !v)}
-          className={`w-full rounded-lg border px-3 py-2 text-xs ${
-            syncEnabled ? 'border-accent bg-accent/10 font-medium text-accent' : 'border-line text-secondary'
+          className={`mt-2 w-full rounded-lg border px-3 py-2 text-xs ${
+            syncEnabled ? 'border-accent/60 bg-accent/5 text-accent' : 'border-line text-secondary'
           }`}
         >
           {syncEnabled ? '✓ 参与云同步' : '不参与云同步（只留在本机）'}
@@ -273,10 +275,8 @@ export default function BackendFormPage() {
         </div>
 
         {error && <p className="text-xs text-unread">{error}</p>}
-        <p className="text-[11px] leading-relaxed text-muted">
-          提示：HTTPS 部署的 PWA 无法直连 http:// 地址（浏览器 Mixed Content 拦截）。
-          在「我的 → 后端服务器」填好服务器地址后，http 后端会自动经它转发；
-          若没有后端服务器，则需为 opencode 配置 TLS（如 Caddy 反代一行配置）。
+        <p className="text-[11px] leading-snug text-muted">
+          https 页面不能直连 http 后端（浏览器拦截）。填了「我的 → 后端服务器」后会自动经它转发。
         </p>
       </div>
 

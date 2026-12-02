@@ -47,10 +47,20 @@ export default function BackendsPage() {
                 )}
               </div>
               <p className="mt-1 truncate text-xs text-secondary">{b.url}</p>
-              <div className="mt-2 flex items-center justify-between">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {b.alias && (
+                  <span className="rounded bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent">
+                    /oc/{b.alias}
+                  </span>
+                )}
                 <span className="rounded bg-line-light px-1.5 py-0.5 text-[10px] text-secondary">
                   {b.authToken ? '已配置鉴权' : '无鉴权'}
                 </span>
+                {b.syncEnabled === false && (
+                  <span className="rounded bg-line-light px-1.5 py-0.5 text-[10px] text-muted">
+                    不同步
+                  </span>
+                )}
                 <button
                   className="text-xs text-accent"
                   onClick={(e) => {
