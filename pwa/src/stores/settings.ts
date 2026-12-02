@@ -59,6 +59,14 @@ function systemPrefersDark(): boolean {
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
+/**
+ * 是否运行在桌面壳（exe）里。
+ * 桌面壳启动时会往 index.html 注入 window.__OC_DESKTOP__ = true。
+ */
+export function isDesktop(): boolean {
+  return typeof window !== 'undefined' && (window as unknown as { __OC_DESKTOP__?: boolean }).__OC_DESKTOP__ === true;
+}
+
 /** 当前是否应呈现深色：system 跟随系统，否则用用户显式选择 */
 export function resolveDark(mode: DarkMode): boolean {
   if (mode === 'system') return systemPrefersDark();

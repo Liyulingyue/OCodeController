@@ -40,13 +40,42 @@ fn resolve(root: &Path, uri: &Uri) -> Option<PathBuf> {
     Some(p)
 }
 
-pub async fn serve_static(root: std::path::PathBuf, uri: Uri) -> Response {
+/// 往 index.html 的 <head> 后注入一段脚本（桌面壳用它告知前端"运行在桌面模式"）
+fn inject_bootstrap(html: &str, script: &str) -> String {
+    let tag = format!("<script>{}</script>", script);
+    match html.find("<head>") {
+        Some(idx) => {
+            let at = idx + "<head>".len();
+            let mut out = String::with_capacity(html.len() + tag.len());
+            out.push_str(&html[..at]);
+            out.push_str(&tag);
+            out.push_str(&html[at..]);
+            out
+        }
+        // 没有 <head>（异常构建）→ 退到最前面注入
+        None => format!("{}{}", tag, html),
+    }
+}
+
+pub async fn serve_static(root: std::path::PathBuf, uri: Uri, bootstrap: Option<&str>) -> Response {
     let candidate = resolve(&root, &uri);
 
     if let Some(path) = candidate {
         if path.is_file() {
             if let Ok(data) = tokio::fs::read(&path).await {
                 let ct = content_type(&path);
+                // index.html 需要注入引导脚本（其它静态资源原样返回）
+                if ct.starts_with("text/html") {
+                    if let Some(script) = bootstrap {
+                        let html = String::from_utf8_lossy(&data).to_string();
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, ct)
+                            .header(header::CACHE_CONTROL, "no-cache")
+                            .body(Body::from(inject_bootstrap(&html, script)))
+                            .unwrap();
+                    }
+                }
                 return Response::builder()
                     .status(StatusCode::OK)
                     .header(header::CONTENT_TYPE, ct)
@@ -60,12 +89,19 @@ pub async fn serve_static(root: std::path::PathBuf, uri: Uri) -> Response {
     // SPA 回退：任何未命中的路径都返回 index.html
     let index = root.join("index.html");
     match tokio::fs::read(&index).await {
-        Ok(data) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .body(Body::from(data))
-            .unwrap(),
+        Ok(data) => {
+            let html = String::from_utf8_lossy(&data).to_string();
+            let html = match bootstrap {
+                Some(script) => inject_bootstrap(&html, script),
+                None => html,
+            };
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-cache")
+                .body(Body::from(html))
+                .unwrap()
+        }
         Err(_) => (
             StatusCode::NOT_FOUND,
             axum::Json(serde_json::json!({ "detail": "Not Found" })),
@@ -85,7 +121,7 @@ impl StaticFiles {
         Self { root: root.into() }
     }
 
-    pub async fn serve(&self, uri: Uri) -> Response {
-        serve_static(self.root.clone(), uri).await
+    pub async fn serve(&self, uri: Uri, bootstrap: Option<&str>) -> Response {
+        serve_static(self.root.clone(), uri, bootstrap).await
     }
 }

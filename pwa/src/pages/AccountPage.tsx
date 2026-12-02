@@ -6,6 +6,7 @@ import { useAuth } from '../stores/auth';
 import { useBackends } from '../stores/backends';
 import { useSessions } from '../stores/sessions';
 import {
+  isDesktop,
   useSettings,
   type DarkMode,
   type HistoryLoadMode,
@@ -110,6 +111,8 @@ function PlanBadge({ plan }: { plan: string }) {
 export default function AccountPage() {
   // 系统深浅（用于「跟随系统」时高亮对应档位，系统切换时实时更新）
   const isSystemDark = useMediaQuery('(prefers-color-scheme: dark)');
+  // 桌面壳（exe）：反代地址/密钥/模式都无意义，界面简化
+  const desktop = isDesktop();
   const {
     token, user, serverUrl, proxyToken, expired, login, register, refreshMe, redeem, logout,
     setServerUrl, setProxyToken, clearExpired,
@@ -257,62 +260,76 @@ export default function AccountPage() {
       </header>
 
       {/* 后端服务器：账户 API 与 opencode 反代是同一个地址 */}
-      <Section title="反代服务 / 后端 URL">
-        <p className="mb-1.5 text-xs text-secondary">后端服务器地址</p>
-        <div className="flex gap-2">
-          <input
-            value={serverDraft}
-            onChange={(e) => setServerDraft(e.target.value)}
-            placeholder="https://ocode.example.com"
-            className="min-w-0 flex-1 rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
-            inputMode="url"
-          />
-          <button
-            className="shrink-0 rounded-lg bg-accent px-3 text-sm text-white disabled:bg-line disabled:text-muted"
-            onClick={saveServer}
-            disabled={serverDraft.trim().replace(/\/+$/, '') === serverUrl}
-          >
-            保存
-          </button>
-        </div>
-        <p className="mt-1.5 text-[11px] leading-snug text-muted">
-          账户服务器与反代是同一个地址。改地址会清除登录态。
-        </p>
+      <Section title={desktop ? '本机服务' : '反代服务 / 后端 URL'}>
+        {desktop ? (
+          <>
+            <p className="mb-1.5 text-xs text-secondary">服务地址</p>
+            <div className="rounded-lg border border-line bg-page px-3 py-2 text-sm text-secondary">
+              {serverUrl || window.location.origin}
+            </div>
+            <p className="mt-1.5 text-[11px] leading-snug text-muted">
+              桌面模式：请求自动经本机转发到各 opencode（不受 CORS / 混合内容限制），无需配置反代地址与密钥。
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="mb-1.5 text-xs text-secondary">后端服务器地址</p>
+            <div className="flex gap-2">
+              <input
+                value={serverDraft}
+                onChange={(e) => setServerDraft(e.target.value)}
+                placeholder="https://ocode.example.com"
+                className="min-w-0 flex-1 rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
+                inputMode="url"
+              />
+              <button
+                className="shrink-0 rounded-lg bg-accent px-3 text-sm text-white disabled:bg-line disabled:text-muted"
+                onClick={saveServer}
+                disabled={serverDraft.trim().replace(/\/+$/, '') === serverUrl}
+              >
+                保存
+              </button>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-snug text-muted">
+              账户服务器与反代是同一个地址。改地址会清除登录态。
+            </p>
 
-        <div className="mt-4">
-          <p className="mb-1.5 text-xs text-secondary">
-            反代密钥
-            <span className="ml-1 text-[10px] font-normal text-muted">（可选，服务端配了才填）</span>
-          </p>
-          <div className="flex gap-2">
-            <input
-              type={showToken ? 'text' : 'password'}
-              value={proxyToken}
-              onChange={(e) => setProxyToken(e.target.value)}
-              placeholder="留空 = 不启用门禁"
-              className="min-w-0 flex-1 rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
-              autoComplete="off"
+            <div className="mt-4">
+              <p className="mb-1.5 text-xs text-secondary">
+                反代密钥
+                <span className="ml-1 text-[10px] font-normal text-muted">（可选，服务端配了才填）</span>
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type={showToken ? 'text' : 'password'}
+                  value={proxyToken}
+                  onChange={(e) => setProxyToken(e.target.value)}
+                  placeholder="留空 = 不启用门禁"
+                  className="min-w-0 flex-1 rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowToken((v) => !v)}
+                  className="shrink-0 rounded-lg border border-line px-3 text-xs text-secondary"
+                >
+                  {showToken ? '隐藏' : '显示'}
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-muted">
+                这台反代的钥匙。服务端用 <code className="text-secondary">--proxy-token</code> 配置后填同一个值；
+                填错则所有转发都会被拒绝。服务端没配就留空。
+              </p>
+            </div>
+
+            <p className="mb-1.5 mt-4 text-xs text-secondary">反代模式</p>
+            <SegmentedControl
+              options={PROXY_OPTIONS}
+              value={settings.proxyMode}
+              onChange={settings.setProxyMode}
             />
-            <button
-              type="button"
-              onClick={() => setShowToken((v) => !v)}
-              className="shrink-0 rounded-lg border border-line px-3 text-xs text-secondary"
-            >
-              {showToken ? '隐藏' : '显示'}
-            </button>
-          </div>
-          <p className="mt-1 text-[11px] leading-snug text-muted">
-            这台反代的钥匙。服务端用 <code className="text-secondary">--proxy-token</code> 配置后填同一个值；
-            填错则所有转发都会被拒绝。服务端没配就留空。
-          </p>
-        </div>
-
-        <p className="mb-1.5 mt-4 text-xs text-secondary">反代模式</p>
-        <SegmentedControl
-          options={PROXY_OPTIONS}
-          value={settings.proxyMode}
-          onChange={settings.setProxyMode}
-        />
+          </>
+        )}
       </Section>
 
       {!token ? (

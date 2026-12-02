@@ -8,6 +8,10 @@ resolver = "3"
 description = "OCodeController 后端：账户 API + PWA 静态托管 + opencode 反代（单二进制）"
 license = "MIT"
 
+[lib]
+name = "ocode_server"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ocode-server"
 path = "src/main.rs"

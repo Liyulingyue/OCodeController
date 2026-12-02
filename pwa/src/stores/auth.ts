@@ -2,6 +2,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { accountApi, onUnauthorized } from '../api/accountClient';
+import { isDesktop } from './settings';
 import type { AccountUser } from '../api/types';
 
 const NO_SERVER = '请先在「我的」页填写反代服务 / 后端 URL';
@@ -28,8 +29,11 @@ export const useAuth = create<AuthState>()(
   persist(
     (set, get) => ({
       token: '',
-      // 默认留空：用户自己填（同一个地址既是账户服务器，也是 opencode 反代）
-      serverUrl: '',
+      // 默认留空：用户自己填（同一个地址既是账户服务器，也是 opencode 反代）。
+      // 桌面壳（exe）下则默认为本机服务地址 —— 用户无需配置。
+      serverUrl: isDesktop() && window.location.protocol.startsWith('http')
+        ? window.location.origin
+        : '',
       proxyToken: '',
       user: null,
       expired: false,

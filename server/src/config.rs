@@ -138,6 +138,32 @@ pub enum TargetPolicy {
 }
 
 impl Config {
+    /// 桌面模式（exe）配置：只监听回环随机端口，数据与前端资源路径由调用方指定。
+    /// 不设反代密钥（只监听 127.0.0.1，不需要门禁）。
+    pub fn desktop(db: PathBuf, static_dir: PathBuf) -> Self {
+        Self {
+            listen: "127.0.0.1:0".parse().expect("回环地址合法"),
+            db,
+            static_dir: Some(static_dir),
+            opencode: None,
+            upstreams: Vec::new(),
+            credentials: Vec::new(),
+            tls_cert: None,
+            tls_key: None,
+            secret_key: "desktop-local-secret-change-in-production".to_string(),
+            token_expire_minutes: 60 * 24 * 7,
+            redeem_member: "MEMBER2025".to_string(),
+            redeem_vip: "VIP2025".to_string(),
+            cors_origins: "*".to_string(),
+            oc_target_policy: "any".to_string(),
+            proxy_token: None,
+            proxy_token_file: None,
+            upstream_cas: Vec::new(),
+            insecure_upstream: false,
+            oc_deny_cidrs: Vec::new(),
+        }
+    }
+
     /// opencode 上游（去掉末尾斜杠）
     pub fn opencode_base(&self) -> Option<String> {
         self.opencode

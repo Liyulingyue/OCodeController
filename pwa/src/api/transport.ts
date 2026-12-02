@@ -15,6 +15,7 @@
 //
 // 例外：后端地址本身就是反代路径（/oc/<名> 形式，来自上游选择或云端同步）时原样使用。
 import type { BackendRef, ProxyMode } from './types';
+import { isDesktop } from '../stores/settings';
 
 export type { ProxyMode };
 
@@ -84,6 +85,9 @@ export function transportUrl(rawUrl: string): string {
     const target = new URL(raw);
     // 已经是反代路径 → 原样使用（避免二次包装）
     if (target.pathname.startsWith('/oc/')) return raw;
+    // 桌面壳（exe）：必须经本机 Rust 转发——直连内网 opencode 会被 CORS 拦
+    // （opencode 默认只放行 localhost/127.0.0.1），而本机 Rust 是同源且不受限
+    if (isDesktop()) return `${proxyRoot}/oc/${toBase64Url(raw)}`;
     // 与后端服务器同源 → 本来就同源可达，不必再包
     if (target.origin === new URL(proxyRoot).origin) return raw;
     // off：永不走反代
