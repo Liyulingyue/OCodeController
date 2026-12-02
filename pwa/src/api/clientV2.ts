@@ -241,6 +241,12 @@ export const clientV2: ProtocolClient = {
       );
     }
     if (res.status === 503) return { protocol: 'v2', booting: true };
+    if (res.status === 401 || res.status === 403) {
+      throw new OpenCodeApiError(
+        '鉴权失败（HTTP ' + res.status + '）：请检查后端的用户名与鉴权 Token',
+        res.status,
+      );
+    }
     if (!res.ok) throw new OpenCodeApiError(`请求失败 (HTTP ${res.status})`, res.status);
     const info = (await res.json()) as { version?: string };
     return { protocol: 'v2', version: info.version };

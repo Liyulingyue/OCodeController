@@ -111,13 +111,19 @@ export function cachedProtocol(url: string): ProtocolVersion | undefined {
   return detectionCache.get(url.replace(/\/+$/, ''));
 }
 
+/** 单次探测的超时（毫秒）——公网后端（尤其经 CDN）首包可能较慢，给足余量 */
+const PROBE_TIMEOUT_MS = 12000;
+
 async function probe(
   backend: BackendRef,
   path: string,
-  signal: AbortSignal,
 ): Promise<number> {
   // 探测也要带正确的头：别名式带账户令牌，地址式带 opencode 凭据
-  const res = await fetch(backendUrl(backend) + path, { headers: authHeaders(backend), signal });
+  // 每个探测独立超时：早前共用一个 5s 预算，第一个慢就把后面全拖死
+  const res = await fetch(backendUrl(backend) + path, {
+    headers: authHeaders(backend),
+    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+  });
   return res.status;
 }
 
@@ -126,13 +132,13 @@ export async function detectProtocol(backend: BackendRef): Promise<ProtocolVersi
   const cached = detectionCache.get(key);
   if (cached) return cached;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  let timedOut = false;
   try {
     let v2Status: number | undefined;
     try {
-      v2Status = await probe(backend, '/api/info', controller.signal);
-    } catch {
+      v2Status = await probe(backend, '/api/info');
+    } catch (e) {
+      timedOut = isTimeout(e);
       v2Status = undefined; // 网络错误 / 超时
     }
     if (v2Status !== undefined) {
@@ -142,18 +148,30 @@ export async function detectProtocol(backend: BackendRef): Promise<ProtocolVersi
     }
     // /api/info 无响应：退而探 v1 端点
     try {
-      const v1Status = await probe(backend, '/global/health', controller.signal);
+      const v1Status = await probe(backend, '/global/health');
       detectionCache.set(key, 'v1');
       return v1Status === 404 ? 'v2' : 'v1'; // 404 说明不是 v1 服务，按最新协议尝试
-    } catch {
+    } catch (e) {
+      timedOut = timedOut || isTimeout(e);
       throw new Error(
-        '无法连接后端（网络不通、CORS 拦截或地址错误。' +
-        '若为新版 opencode serve 且 PWA 部署在其它源，需以 --cors <PWA源> 启动）',
+        timedOut
+          ? `连接超时（${PROBE_TIMEOUT_MS / 1000} 秒无响应）：后端可能太慢、被墙，或经 CDN/隧道绕行太远`
+            + '（改走「我的 → 后端服务器」的反代通常更快）'
+          : '无法连接后端（网络不通、CORS 拦截或地址错误。'
+            + '若为新版 opencode serve 且 PWA 部署在其它源，需以 --cors <PWA源> 启动）',
       );
     }
   } finally {
-    clearTimeout(timer);
+    // noop
   }
+}
+
+/** 是否为超时（fetch 因 AbortSignal.timeout 中止） */
+function isTimeout(e: unknown): boolean {
+  if (e instanceof DOMException && e.name === 'TimeoutError') return true;
+  if (e instanceof DOMException && e.name === 'AbortError') return true;
+  const name = (e as { name?: string } | null)?.name;
+  return name === 'TimeoutError' || name === 'AbortError';
 }
 
 export function rememberProtocol(url: string, protocol: ProtocolVersion): void {
