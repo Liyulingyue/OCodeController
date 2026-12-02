@@ -22,6 +22,8 @@ interface AuthState {
   logout: () => void;
   setServerUrl: (url: string) => void;
   setProxyToken: (token: string) => void;
+  /** 探测"页面与后端同源"并自动填入后端服务器地址 */
+  detectSameOriginServer: () => Promise<boolean>;
   clearExpired: () => void;
 }
 
@@ -80,6 +82,29 @@ export const useAuth = create<AuthState>()(
       setServerUrl: (url) => set({ serverUrl: url, token: '', user: null, expired: false }),
 
       setProxyToken: (proxyToken) => set({ proxyToken: proxyToken.trim() }),
+
+      /**
+       * 自动认出"同源后端"：若当前页面就是由 ocode-server 托管的（同源部署），
+       * 则后端服务器地址恒等于 location.origin，无需用户手填。
+       * 探测失败（分离部署 / 静态站）→ 保持原值，用户手动填。
+       */
+      detectSameOriginServer: async () => {
+        const { serverUrl } = get();
+        if (serverUrl) return false;
+        if (!/^https?:$/.test(window.location.protocol)) return false;
+        try {
+          const res = await fetch(`${window.location.origin}/health`, {
+            signal: AbortSignal.timeout(2500),
+          });
+          if (!res.ok) return false;
+          const body = (await res.json()) as { status?: string };
+          if (body?.status !== 'ok') return false;
+        } catch {
+          return false;
+        }
+        set({ serverUrl: window.location.origin });
+        return true;
+      },
 
       clearExpired: () => set({ expired: false }),
     }),

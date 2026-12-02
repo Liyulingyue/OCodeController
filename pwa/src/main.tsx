@@ -26,6 +26,9 @@ applyTheme();
 // 自动同步：变更后防抖上传（仅当设置为「自动」且已登录）
 startAutoSync();
 
+// 同源部署（PWA 由 ocode-server 托管）→ 自动填后端服务器地址，省一步配置
+void useAuth.getState().detectSameOriginServer();
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

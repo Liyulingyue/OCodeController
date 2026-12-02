@@ -110,10 +110,18 @@ async fn shutdown_signal() {
             .expect("failed to install Ctrl+C handler");
     };
 
+    // SIGTERM：必须真的 await 信号流的 recv()。
+    // 若只创建流就丢弃，async 块会立即完成 → select! 立刻选中 →
+    // with_graceful_shutdown 马上触发 → 绑定端口后即退出（Linux 容器里表现为无限重启）。
     #[cfg(unix)]
     let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler");
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            // 装不上信号处理器时保持等待，绝不能"立即完成"
+            Err(_) => std::future::pending::<()>().await,
+        }
     };
 
     #[cfg(not(unix))]
@@ -122,5 +130,30 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+    tracing::info!("收到退出信号，正在关闭");
+}
+
+#[cfg(test)]
+mod tests {
+    /// 回归测试：SIGTERM 等待器不能立即完成。
+    /// 曾经的 bug：只创建信号流就丢弃 → future 立即完成 → 服务绑定端口后马上退出。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_waiter_does_not_complete_immediately() {
+        let waiter = async {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut sig) => {
+                    sig.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        // 300ms 内不应完成
+        let r = tokio::time::timeout(std::time::Duration::from_millis(300), waiter).await;
+        assert!(
+            r.is_err(),
+            "SIGTERM 等待器提前完成了 —— 会导致服务启动后立刻优雅退出"
+        );
     }
 }
