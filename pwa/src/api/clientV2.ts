@@ -10,6 +10,7 @@ import type {
 import type {
   HealthResult, MessagePage, PermissionRequest, ProtocolClient,
 } from './protocol';
+import { cachedVersion } from './protocol';
 import { authHeaders, backendUrl, OpenCodeApiError, parseModelRef } from './util';
 
 // ---- v2 原始类型（只声明用到的字段） ----
@@ -227,6 +228,9 @@ export const clientV2: ProtocolClient = {
   olderCursor: (cursor) => cursor.next ?? '',
 
   async health(backend): Promise<HealthResult> {
+    // 协议探测时若已读到版本号，直接复用（省一次往返，对慢后端体感明显）
+    const known = cachedVersion(backend.url);
+    if (known) return { protocol: 'v2', version: known };
     let res: Response;
     try {
       res = await fetch(backendUrl(backend) + '/api/info', {

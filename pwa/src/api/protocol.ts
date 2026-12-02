@@ -105,10 +105,27 @@ export interface PermissionRequest {
 // /api/info → 200/401/403/503 任意响应 = v2（401 说明协议对但缺凭据）
 // 否则探 /global/health → 200/401 = v1
 
-const detectionCache = new Map<string, ProtocolVersion>();
+interface Detection {
+  protocol: ProtocolVersion;
+  /** 探测时顺手读到的 opencode 版本（省掉 health 再请求一次） */
+  version?: string;
+  at: number;
+}
+
+const detectionCache = new Map<string, Detection>();
+/** 探测结果的缓存有效期：只用于省掉一次重复往返 */
+const DETECTION_TTL_MS = 30_000;
 
 export function cachedProtocol(url: string): ProtocolVersion | undefined {
-  return detectionCache.get(url.replace(/\/+$/, ''));
+  return detectionCache.get(url.replace(/\/+$/, ''))?.protocol;
+}
+
+/** 探测时拿到的版本号（若新鲜） */
+export function cachedVersion(url: string): string | undefined {
+  const hit = detectionCache.get(url.replace(/\/+$/, ''));
+  if (!hit?.version) return undefined;
+  if (Date.now() - hit.at > DETECTION_TTL_MS) return undefined;
+  return hit.version;
 }
 
 /** 单次探测的超时（毫秒）——公网后端（尤其经 CDN）首包可能较慢，给足余量 */
@@ -117,40 +134,49 @@ const PROBE_TIMEOUT_MS = 12000;
 async function probe(
   backend: BackendRef,
   path: string,
-): Promise<number> {
+): Promise<{ status: number; version?: string }> {
   // 探测也要带正确的头：别名式带账户令牌，地址式带 opencode 凭据
   // 每个探测独立超时：早前共用一个 5s 预算，第一个慢就把后面全拖死
   const res = await fetch(backendUrl(backend) + path, {
     headers: authHeaders(backend),
     signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
   });
-  return res.status;
+  let version: string | undefined;
+  if (res.ok) {
+    // 顺手把版本号读下来：health() 就无需再发一次同样的请求
+    try {
+      version = ((await res.json()) as { version?: string }).version;
+    } catch {
+      /* 非 JSON 响应忽略 */
+    }
+  }
+  return { status: res.status, version };
 }
 
 export async function detectProtocol(backend: BackendRef): Promise<ProtocolVersion> {
   const key = backend.url.replace(/\/+$/, '');
   const cached = detectionCache.get(key);
-  if (cached) return cached;
+  if (cached) return cached.protocol;
 
   let timedOut = false;
   try {
-    let v2Status: number | undefined;
+    let v2: { status: number; version?: string } | undefined;
     try {
-      v2Status = await probe(backend, '/api/info');
+      v2 = await probe(backend, '/api/info');
     } catch (e) {
       timedOut = isTimeout(e);
-      v2Status = undefined; // 网络错误 / 超时
+      v2 = undefined; // 网络错误 / 超时
     }
-    if (v2Status !== undefined) {
-      const version: ProtocolVersion = v2Status === 404 ? 'v1' : 'v2';
-      detectionCache.set(key, version);
+    if (v2 !== undefined) {
+      const version: ProtocolVersion = v2.status === 404 ? 'v1' : 'v2';
+      detectionCache.set(key, { protocol: version, version: v2.version, at: Date.now() });
       return version;
     }
     // /api/info 无响应：退而探 v1 端点
     try {
-      const v1Status = await probe(backend, '/global/health');
-      detectionCache.set(key, 'v1');
-      return v1Status === 404 ? 'v2' : 'v1'; // 404 说明不是 v1 服务，按最新协议尝试
+      const v1 = await probe(backend, '/global/health');
+      detectionCache.set(key, { protocol: 'v1', at: Date.now() });
+      return v1.status === 404 ? 'v2' : 'v1'; // 404 说明不是 v1 服务，按最新协议尝试
     } catch (e) {
       timedOut = timedOut || isTimeout(e);
       throw new Error(
@@ -175,5 +201,5 @@ function isTimeout(e: unknown): boolean {
 }
 
 export function rememberProtocol(url: string, protocol: ProtocolVersion): void {
-  detectionCache.set(url.replace(/\/+$/, ''), protocol);
+  detectionCache.set(url.replace(/\/+$/, ''), { protocol, at: Date.now() });
 }
