@@ -46,6 +46,16 @@ export function currentProxyRoot(): string {
   return proxyRoot;
 }
 
+/** dev 调试：查看传输层当前状态 */
+if (import.meta.env.DEV) {
+  (window as unknown as Record<string, unknown>).__ocTransport = () => ({
+    proxyRoot,
+    proxyMode,
+    hasAccountToken: Boolean(accountToken),
+    proxyToken,
+  });
+}
+
 /** UTF-8 安全的 base64 */
 export function toBase64Utf8(input: string): string {
   const bytes = new TextEncoder().encode(input);
