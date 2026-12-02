@@ -114,12 +114,14 @@ body {
   font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
 }
 .md-body pre {
-  background: var(--oc-code-bg);
-  border: 1px solid var(--oc-border-light);
-  border-radius: 12px;
-  padding: 0.75em 0.95em;
+  /* 代码块卡片（MarkdownView 的 CodeCard）负责底色/边框/内边距，
+     这里只保留滚动与排版 */
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
   overflow-x: auto;
-  margin: 0.6em 0;
 }
 .md-body pre code {
   background: transparent;
