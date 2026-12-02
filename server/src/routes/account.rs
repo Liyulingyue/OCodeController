@@ -15,6 +15,7 @@ use crate::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/meta", get(meta))
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
         .route("/api/auth/me", get(me))
@@ -28,12 +29,32 @@ pub fn router() -> Router<AppState> {
         .route("/api/sync", get(get_sync).put(put_sync))
 }
 
+// ---------- 能力位 ----------
+
+/// 服务器能力位（公开、无需登录）：PWA 据此决定是否展示登录/注册入口。
+/// 部署方可用 ALLOW_LOGIN / ALLOW_REGISTER 关闭相应能力。
+async fn meta(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "allow_login": state.config.allow_login,
+            "allow_register": state.config.allow_register,
+        })),
+    )
+}
+
 // ---------- auth ----------
 
 async fn register(
     State(state): State<AppState>,
     Json(body): Json<UserCreate>,
 ) -> ApiResult<impl IntoResponse> {
+    if !state.config.allow_register {
+        return Err(ApiError::detail(
+            StatusCode::FORBIDDEN,
+            "该服务器未开放注册",
+        ));
+    }
     if state.db.find_user_by_username(&body.username)?.is_some() {
         return Err(ApiError::bad_request("Username already exists"));
     }
@@ -58,6 +79,12 @@ async fn login(
     State(state): State<AppState>,
     axum::extract::Form(form): axum::extract::Form<LoginForm>,
 ) -> ApiResult<impl IntoResponse> {
+    if !state.config.allow_login {
+        return Err(ApiError::detail(
+            StatusCode::FORBIDDEN,
+            "该服务器未开放登录",
+        ));
+    }
     let user = state.db.find_user_by_username(&form.username)?;
     let ok = match &user {
         Some(u) => verify_password(&form.password, &u.password_hash),

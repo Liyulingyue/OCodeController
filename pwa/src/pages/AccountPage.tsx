@@ -16,7 +16,9 @@ import {
 } from '../stores/settings';
 import { ACCENT_PRESETS } from '../theme/themes';
 import { previewSync, pullSync as doPull, pushSync as doPush, type SyncPreview } from '../api/sync';
+import { accountApi } from '../api/accountClient';
 import SegmentedControl from '../components/SegmentedControl';
+import PageHeader from '../components/PageHeader';
 import { useMediaQuery } from '../components/useMediaQuery';
 
 type Panel = 'login' | 'register';
@@ -133,6 +135,13 @@ export default function AccountPage() {
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [redeemCode, setRedeemCode] = useState('');
   const [serverDraft, setServerDraft] = useState(serverUrl);
+  /** 「测试连通」结果 */
+  const [probe, setProbe] = useState<{ state: 'idle' | 'testing' | 'ok' | 'fail'; msg: string }>({
+    state: 'idle',
+    msg: '',
+  });
+  /** 服务器能力位（/api/meta）：决定是否展示登录/注册入口 */
+  const [caps, setCaps] = useState<{ login: boolean; register: boolean } | null>(null);
   const [preview, setPreview] = useState<SyncPreview | null>(null);
   const [showToken, setShowToken] = useState(false);
 
@@ -166,6 +175,36 @@ export default function AccountPage() {
     if (status === 401) return '登录已过期，请重新登录';
     return e instanceof Error ? e.message : String(e);
   }
+
+  /** 测试后端服务器地址：可达性 + 上游清单 */
+  async function testServer() {
+    setProbe({ state: 'testing', msg: '' });
+    const r = await accountApi.probeServer(serverDraft, proxyToken);
+    setProbe({ state: r.ok ? 'ok' : 'fail', msg: r.message });
+  }
+
+  /** 当前面板被服务端关闭时，切到另一个可用入口 */
+  useEffect(() => {
+    if (!caps) return;
+    if (panel === 'login' && !caps.login && caps.register) setPanel('register');
+    else if (panel === 'register' && !caps.register && caps.login) setPanel('login');
+  }, [caps, panel]);
+
+  /** 拉取服务器能力位：关闭登录/注册时隐藏相应入口 */
+  useEffect(() => {
+    let stale = false;
+    if (!serverUrl) {
+      setCaps(null);
+      return;
+    }
+    void accountApi.meta(serverUrl).then((m) => {
+      if (stale) return;
+      setCaps(m ? { login: m.allow_login, register: m.allow_register } : null);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [serverUrl]);
 
   function saveServer() {
     const url = serverDraft.trim().replace(/\/+$/, '');
@@ -259,9 +298,7 @@ export default function AccountPage() {
 
   return (
     <div className="min-h-full pb-6">
-      <header className="pt-safe sticky top-0 z-20 flex items-center justify-between border-b border-line bg-surface px-4 pb-2 pt-3">
-        <h1 className="text-lg font-semibold">我的</h1>
-      </header>
+      <PageHeader hideTitleOnDesktop title="我的" />
 
       {/* 后端服务器：账户 API 与 opencode 反代是同一个地址 */}
       <Section title={desktop ? '本机服务' : '反代服务 / 后端 URL'}>
@@ -287,6 +324,14 @@ export default function AccountPage() {
                 inputMode="url"
               />
               <button
+                type="button"
+                className="shrink-0 rounded-lg border border-line px-3 text-sm text-secondary transition-colors hover:bg-page disabled:opacity-50"
+                onClick={() => void testServer()}
+                disabled={probe.state === 'testing' || !serverDraft.trim()}
+              >
+                {probe.state === 'testing' ? '测试中…' : '测试'}
+              </button>
+              <button
                 className="shrink-0 rounded-lg bg-accent px-3 text-sm text-white disabled:bg-line disabled:text-muted"
                 onClick={saveServer}
                 disabled={serverDraft.trim().replace(/\/+$/, '') === serverUrl}
@@ -294,6 +339,11 @@ export default function AccountPage() {
                 保存
               </button>
             </div>
+            {probe.msg && (
+              <p className={`mt-1.5 text-[11px] ${probe.state === 'ok' ? 'text-accent' : 'text-unread'}`}>
+                {probe.msg}
+              </p>
+            )}
             <p className="mt-1.5 text-[11px] leading-snug text-muted">
               账户服务器与反代是同一个地址。改地址会清除登录态。
             </p>
@@ -337,7 +387,7 @@ export default function AccountPage() {
         )}
       </Section>
 
-      {!token ? (
+      {!token && (caps === null || caps.login || caps.register) ? (
         <Section title="登录 / 注册">
           {!serverUrl && (
             <p className="mb-3 rounded-lg bg-page px-3 py-2 text-xs text-secondary">
@@ -350,18 +400,22 @@ export default function AccountPage() {
             </p>
           )}
           <div className="mb-3 flex gap-4 text-sm">
-            <button
-              className={panel === 'login' ? 'font-semibold text-accent' : 'text-secondary'}
-              onClick={() => setPanel('login')}
-            >
-              登录
-            </button>
-            <button
-              className={panel === 'register' ? 'font-semibold text-accent' : 'text-secondary'}
-              onClick={() => setPanel('register')}
-            >
-              注册
-            </button>
+            {(caps === null || caps.login) && (
+              <button
+                className={panel === 'login' ? 'font-semibold text-accent' : 'text-secondary'}
+                onClick={() => setPanel('login')}
+              >
+                登录
+              </button>
+            )}
+            {(caps === null || caps.register) && (
+              <button
+                className={panel === 'register' ? 'font-semibold text-accent' : 'text-secondary'}
+                onClick={() => setPanel('register')}
+              >
+                注册
+              </button>
+            )}
           </div>
           <div className="space-y-2.5">
             <input

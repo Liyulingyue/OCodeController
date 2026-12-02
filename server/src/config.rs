@@ -89,6 +89,15 @@ pub struct Config {
     /// 跳过上游 TLS 证书校验（仅限受控内网；与 --upstream-ca 二选一，安全性更差）
     #[arg(long, env = "INSECURE_UPSTREAM")]
     pub insecure_upstream: bool,
+
+    /// 是否允许登录（false 时 /api/auth/login 返回 403）。
+    /// 部署方可只开"登录"不开"注册"，或两者全关（纯直连模式）。
+    #[arg(long, env = "ALLOW_LOGIN", default_value_t = true)]
+    pub allow_login: bool,
+
+    /// 是否允许注册（false 时 /api/auth/register 返回 403）
+    #[arg(long, env = "ALLOW_REGISTER", default_value_t = true)]
+    pub allow_register: bool,
 }
 
 /// 一个 CIDR 网段（用于禁止转发某些网段）
@@ -161,6 +170,8 @@ impl Config {
             upstream_cas: Vec::new(),
             insecure_upstream: false,
             oc_deny_cidrs: Vec::new(),
+            allow_login: true,
+            allow_register: true,
         }
     }
 
