@@ -321,8 +321,9 @@ export default function AccountPage() {
                 </button>
               </div>
               <p className="mt-1 text-[11px] leading-snug text-muted">
-                这台反代的钥匙。服务端用 <code className="text-secondary">--proxy-token</code> 配置后填同一个值；
-                填错则所有转发都会被拒绝。服务端没配就留空。
+                这台反代的钥匙。服务端用 <code className="text-secondary">--proxy-token</code> /
+                <code className="text-secondary">PROXY_TOKEN</code> 配置后，这里必须填<b>同一个值</b>；
+                填错或漏填，所有转发都会被拒（提示"反代密钥错误或未提供"）。服务端没配就留空。
               </p>
             </div>
 

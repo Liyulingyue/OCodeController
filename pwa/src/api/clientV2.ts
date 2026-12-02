@@ -245,8 +245,17 @@ export const clientV2: ProtocolClient = {
     }
     if (res.status === 503) return { protocol: 'v2', booting: true };
     if (res.status === 401 || res.status === 403) {
+      // 先用服务端给的说明（我们的反代会说明"反代密钥错误"，opencode 会给 UnauthorizedError），
+      // 没有才退回通用提示——否则会把"反代密钥错"说成"opencode 密码错"
+      let detail = '';
+      try {
+        const body = (await res.json()) as { message?: string; _tag?: string; detail?: string };
+        detail = body?.detail || body?.message || body?._tag || '';
+      } catch { /* 保留默认 */ }
       throw new OpenCodeApiError(
-        '鉴权失败（HTTP ' + res.status + '）：请检查后端的用户名与鉴权 Token',
+        detail
+          ? `鉴权失败（HTTP ${res.status}）：${detail}`
+          : '鉴权失败（HTTP ' + res.status + '）：请检查后端的用户名与鉴权 Token',
         res.status,
       );
     }
