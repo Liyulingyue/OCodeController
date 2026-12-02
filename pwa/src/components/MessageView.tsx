@@ -1,5 +1,8 @@
-// 单条消息视图：用户气泡 / 助手气泡（含可折叠的思考与执行过程）
-import { useState } from 'react';
+// 单条消息视图
+// - 用户：右对齐中性气泡（最大 92%）
+// - 助手：无气泡、全宽左对齐；思考 / 执行过程各自成折叠卡片
+// - 操作行（时间戳 + 复制）：桌面 hover 才显形，触屏常驻
+import { memo, useState } from 'react';
 import type { DisplayMessage } from '../chat/display';
 import { buildBlocks, plainText } from '../chat/messageBlocks';
 import MarkdownView from './MarkdownView';
@@ -11,33 +14,65 @@ function formatTime(ts: number): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function Collapsible({ label, content }: { label: string; content: string }) {
+/** 折叠卡片：思考（reasoning）/ 执行过程（tool） */
+function BlockCard({
+  label,
+  content,
+  tone,
+}: {
+  label: string;
+  content: string;
+  tone: 'reasoning' | 'tool';
+}) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="my-0.5 w-full">
+    <div className={`my-2 overflow-hidden rounded-2xl ${tone === 'reasoning' ? 'bg-reasoning' : 'bg-tool'}`}>
       <button
         onClick={() => setOpen((v) => !v)}
-        className="w-full rounded bg-line-light px-2 py-1.5 text-center text-[11px] text-secondary"
+        className="flex w-full items-center gap-1.5 px-3.5 py-2.5 text-left text-xs font-medium text-secondary transition-colors hover:text-primary"
       >
-        {label}（{open ? '收起' : '展开'}）
+        <span
+          className={`inline-block transition-transform duration-200 ${open ? 'rotate-90' : ''}`}
+          aria-hidden
+        >
+          ›
+        </span>
+        {label}
       </button>
       {open && (
-        <pre className="mt-1 whitespace-pre-wrap rounded bg-code-bg px-2.5 py-2 text-left text-xs text-secondary">
-          {content}
-        </pre>
+        <div className="border-t border-line-light px-3.5 py-3">
+          <pre className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap break-words text-[13px] leading-relaxed text-secondary">
+            {content}
+          </pre>
+        </div>
       )}
     </div>
   );
 }
 
-export default function MessageView({ message }: { message: DisplayMessage }) {
+export default memo(function MessageView({ message }: { message: DisplayMessage }) {
   const { immersive, enableMarkdown, displayUsername } = useSettings();
+  const [copied, setCopied] = useState(false);
+
+  const copyable = message.raw ? plainText(message.raw).trim() : '';
+  async function copy() {
+    if (!copyable) return;
+    try {
+      await navigator.clipboard.writeText(copyable);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    } catch {
+      /* 剪贴板不可用（非安全上下文）时忽略 */
+    }
+  }
+
+  const isUser = message.role === 'user';
 
   return (
-    <div className="w-full px-2.5">
+    <div className="group w-full px-1">
       {!immersive && (
-        <div className="flex w-full px-1 pb-0.5 pt-2 text-[11px] text-muted">
-          {message.role === 'user' ? (
+        <div className="flex w-full pb-0.5 pt-2 text-[11px] text-muted">
+          {isUser ? (
             <span className="ml-auto">
               {displayUsername || 'User'} · {formatTime(message.timestamp)}
             </span>
@@ -52,64 +87,76 @@ export default function MessageView({ message }: { message: DisplayMessage }) {
         </div>
       )}
 
-      {message.role === 'user' ? (
+      {isUser ? (
         <div className="flex justify-end">
-          <div className="max-w-[75%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-user-bubble px-3 py-2 text-[15px] text-primary">
+          <div className="max-w-[92%] whitespace-pre-wrap break-words rounded-2xl bg-user-bubble px-4 py-2.5 text-[15px] leading-7 text-user-fg">
             {message.raw ? plainText(message.raw) : ''}
           </div>
         </div>
+      ) : message.isLoading ? (
+        <div className="flex items-center gap-1.5 py-1 text-[13px] text-secondary">
+          <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-line border-t-accent" />
+          思考中…
+        </div>
+      ) : message.error ? (
+        <div className="rounded-2xl border border-unread/30 bg-surface px-3.5 py-2.5 text-sm text-unread">
+          {message.error}
+        </div>
+      ) : message.streamText !== undefined || message.streamReasoning !== undefined ? (
+        <div className="w-full">
+          {message.streamReasoning && (
+            <div className="my-2 overflow-hidden rounded-2xl bg-reasoning">
+              <div className="flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-secondary">
+                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                思考中…
+              </div>
+              <div className="max-h-[50vh] overflow-y-auto border-t border-line-light px-3.5 py-3">
+                <pre className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-secondary">
+                  {message.streamReasoning}
+                </pre>
+              </div>
+            </div>
+          )}
+          {message.streamText && (
+            <MarkdownView content={message.streamText} enabled={enableMarkdown} />
+          )}
+          <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse bg-accent" />
+        </div>
       ) : (
-        <div className="flex w-full items-start">
-          <div className="max-w-[92%] min-w-0 flex-1">
-            {message.isLoading ? (
-              <div className="rounded-2xl rounded-tl-sm bg-surface px-3 py-2.5">
-                <div className="flex items-center gap-1.5 text-[13px] text-secondary">
-                  <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-line border-t-accent" />
-                  思考中…
-                </div>
-                <p className="mt-1.5 text-[10px] text-muted">
-                  如果长时间没有回复，请检查目标模型是否欠费或速率限制…
-                </p>
-              </div>
-            ) : message.error ? (
-              <div className="rounded-2xl rounded-tl-sm border border-unread/30 bg-surface px-3 py-2 text-sm text-unread">
-                {message.error}
-              </div>
-            ) : message.streamText !== undefined || message.streamReasoning !== undefined ? (
-              <div className="rounded-2xl rounded-tl-sm bg-surface px-3 py-2">
-                {message.streamReasoning && (
-                  <div className="mb-1.5 w-full">
-                    <div className="rounded bg-line-light px-2 py-1 text-[11px] text-secondary">
-                      思考中…（实时）
-                    </div>
-                    <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap rounded bg-code-bg px-2.5 py-2 text-left text-xs text-secondary">
-                      {message.streamReasoning}
-                    </pre>
-                  </div>
-                )}
-                {message.streamText && (
-                  <MarkdownView content={message.streamText} enabled={enableMarkdown} />
-                )}
-                <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse bg-accent" />
-              </div>
-            ) : (
-              <div className="rounded-2xl rounded-tl-sm bg-surface px-3 py-2">
-                {message.raw && buildBlocks(message.raw).map((block, i) => {
-                  if (block.kind === 'text') {
-                    return block.content.trim() ? (
-                      <MarkdownView key={i} content={block.content} enabled={enableMarkdown} />
-                    ) : null;
-                  }
-                  if (block.kind === 'thought') {
-                    return <Collapsible key={i} label="思考" content={block.content} />;
-                  }
-                  return <Collapsible key={i} label="执行过程" content={block.content} />;
-                })}
-              </div>
-            )}
-          </div>
+        <div className="w-full">
+          {message.raw &&
+            buildBlocks(message.raw).map((block, i) => {
+              if (block.kind === 'text') {
+                return block.content.trim() ? (
+                  <MarkdownView key={i} content={block.content} enabled={enableMarkdown} />
+                ) : null;
+              }
+              if (block.kind === 'thought') {
+                return <BlockCard key={i} label="思考" content={block.content} tone="reasoning" />;
+              }
+              return <BlockCard key={i} label="执行过程" content={block.content} tone="tool" />;
+            })}
+        </div>
+      )}
+
+      {/* 操作行：时间戳 + 复制（桌面 hover 显形） */}
+      {!message.isLoading && (
+        <div
+          className={`msg-actions mt-1 flex h-5 items-center gap-2 text-[10px] text-muted ${
+            isUser ? 'justify-end' : 'justify-start'
+          }`}
+        >
+          <span className="tabular-nums">{formatTime(message.timestamp)}</span>
+          {copyable && (
+            <button
+              onClick={() => void copy()}
+              className="rounded px-1 transition-colors hover:bg-hover hover:text-secondary"
+            >
+              {copied ? '已复制' : '复制'}
+            </button>
+          )}
         </div>
       )}
     </div>
   );
-}
+});

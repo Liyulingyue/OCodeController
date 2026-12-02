@@ -332,8 +332,15 @@ export const clientV2: ProtocolClient = {
     const res = await v2Fetch(backend, `/api/session/${encodeURIComponent(sessionId)}/message${qs ? '?' + qs : ''}`);
     const page = (await res.json()) as V2Page<V2Message[]>;
     const cursor = page.cursor ?? {};
+    const messages = (page.data ?? [])
+      .map(normalizeV2Message)
+      .filter((m): m is OpenCodeMessage => m !== null);
+    // 契约：返回**按时间升序**（旧 → 新），调用方直接顺序渲染。
+    // v2 在不传 order（默认 desc）或 order=desc 时返回「新 → 旧」，这里统一翻转；
+    // 只有显式要求 order=asc 时服务端已是升序，不再翻转。
+    const ascending = opts.order === 'asc' ? messages : [...messages].reverse();
     return {
-      messages: (page.data ?? []).map(normalizeV2Message).filter((m): m is OpenCodeMessage => m !== null),
+      messages: ascending,
       cursor,
       // v2：direction 相对 order 定义，order=desc 时 next 才指向更旧
       olderCursor: cursor.next ?? '',
@@ -356,11 +363,9 @@ export const clientV2: ProtocolClient = {
       600000,
     );
     if (signal?.aborted) return [];
-    // 3) 重拉消息，返回差量
+    // 3) 重拉消息，返回差量（getMessages 已归一化为升序）
     const page = await this.getMessages(backend, '/', sessionId, { limit: 200, order: 'desc' });
-    return page.messages
-      .filter((m) => !knownIds.has(m.info.id))
-      .reverse();
+    return page.messages.filter((m) => !knownIds.has(m.info.id));
   },
 
   async abort(backend, _directory, sessionId) {

@@ -2,7 +2,7 @@
 // 协议差异（v1 阻塞 POST / v2 prompt+wait）由 api 层适配，本页面向归一化事件。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import TopBar from '../components/TopBar';
+import PageHeader from '../components/PageHeader';
 import Sheet from '../components/Sheet';
 import MessageView from '../components/MessageView';
 import { opencodeApi } from '../api/opencodeClient';
@@ -53,6 +53,8 @@ export default function ChatPage() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [permission, setPermission] = useState<PendingPermission | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
+  /** 是否显示「回到底部」按钮（用户上滑离开底部时出现） */
+  const [showScrollDown, setShowScrollDown] = useState(false);
 
   const sseRef = useRef<SseConnection | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -64,6 +66,22 @@ export default function ChatPage() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   /** 流式状态镜像：SSE 事件回调高频触发，业务判断走 ref，state 只负责渲染 */
   const streamingRef = useRef<{ messageId: string; content: string; reasoning: string } | null>(null);
+  /** 流式渲染节流：每个 token 都会来，合并成 ~120ms 一次 setState */
+  const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const clearStreamFlush = useCallback(() => {
+    if (streamFlushTimerRef.current) {
+      clearTimeout(streamFlushTimerRef.current);
+      streamFlushTimerRef.current = undefined;
+    }
+  }, []);
+  const scheduleStreamFlush = useCallback(() => {
+    if (streamFlushTimerRef.current) return;
+    streamFlushTimerRef.current = setTimeout(() => {
+      streamFlushTimerRef.current = undefined;
+      const next = streamingRef.current;
+      if (next) setStreaming({ ...next });
+    }, 120);
+  }, []);
   /** 当前发送批次的占位气泡 id：收到首个流式增量时据此移除占位（不依赖流状态残留） */
   const pendingLoadingIdRef = useRef<string | null>(null);
   /** 进入页面时创建远程会话的 promise：发送时复用，避免重复建会话 */
@@ -88,20 +106,24 @@ export default function ChatPage() {
     });
   }, []);
 
+  // 新内容到达：只有用户仍贴底时才自动跟随（上滑阅读时不打扰）
+  useEffect(() => {
+    if (nearBottomRef.current) scrollToBottom(false);
+  }, [messages, streaming, scrollToBottom]);
+
   const appendDisplay = useCallback((...items: DisplayMessage[]) => {
     setMessages((prev) => [...prev, ...items]);
   }, []);
 
   // ---- SSE ----
 
-  /** 把当前流式气泡固化为一条正式消息（权威内容以 POST 返回/下次拉取为准） */
+  /** 把当前流式内容固化为一条正式消息（按 messageId 定位，后续权威消息可按 id 覆盖） */
   const finalizeStreaming = useCallback(() => {
+    clearStreamFlush();
     const cur = streamingRef.current;
-    if (!cur || (!cur.content && !cur.reasoning)) return;
-    // 发送流程进行中：保留气泡，等权威消息到达时整体替换（避免中间空档闪烁）
-    if (abortRef.current) return;
     streamingRef.current = null;
     setStreaming(null);
+    if (!cur || (!cur.content && !cur.reasoning)) return;
     const messageId = cur.messageId || `stream-${Date.now()}`;
     // 把流式内容还原成标准消息结构，渲染层无需特殊处理
     const parts: OpenCodeMessagePart[] = [];
@@ -112,19 +134,24 @@ export default function ChatPage() {
       parts,
     };
     setMessages((prev) => {
-      const idx = prev.findIndex(
-        (m) => m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined,
-      );
+      // 同一 id 已固化过 → 就地更新，避免重复气泡
+      if (prev.some((m) => m.id === messageId)) {
+        return prev.map((m) =>
+          m.id === messageId
+            ? { ...m, isLoading: false, streamText: undefined, streamReasoning: undefined, raw }
+            : m,
+        );
+      }
+      // 优先替换「思考中…」占位气泡，否则追加（切走再切回的场景）
+      const idx = prev.findIndex((m) => m.isLoading);
       if (idx >= 0) {
-        // 替换已有的加载/流式气泡
         const next = [...prev];
-        next[idx] = { ...next[idx], id: messageId, isLoading: false, raw, model: next[idx].model };
+        next[idx] = { ...next[idx], id: messageId, isLoading: false, raw };
         return next;
       }
-      // 没有对应气泡（例如用户切走后又切回）：把流式内容作为新消息追加，避免内容丢失
-      return [...prev, { id: messageId, role: 'assistant', timestamp: Date.now(), raw, model: undefined }];
+      return [...prev, { id: messageId, role: 'assistant', timestamp: Date.now(), raw }];
     });
-  }, []);
+  }, [clearStreamFlush]);
 
   /** 权限审批请求到达：事件自带 ID 时直接用；缺 ID 时拉待审批列表获取 */
   const receivePermission = useCallback(
@@ -176,7 +203,10 @@ export default function ChatPage() {
           const existing = byId.get(d.id);
           byId.set(d.id, existing ? { ...existing, ...d } : d);
         }
-        return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
+        // 稳定排序：时间戳相同（同毫秒）时按 id 兜底，避免顺序抖动
+        return [...byId.values()].sort(
+          (a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id),
+        );
       });
     } catch (e) {
       console.warn('[chat] 重连补齐失败:', e);
@@ -250,8 +280,7 @@ export default function ChatPage() {
               reasoning: cur.reasoning + (event.channel === 'reasoning' ? event.delta : ''),
             };
           }
-          const next = streamingRef.current;
-          if (next) setStreaming({ ...next });
+          if (streamingRef.current) scheduleStreamFlush();
           break;
         }
         default:
@@ -328,8 +357,8 @@ export default function ChatPage() {
         if (!rid) throw new Error('远程会话不可用');
         if (useSettings.getState().historyLoadMode === 'latest') {
           const page = await opencodeApi.getMessages(backend, directory, rid, { limit: 20, order: 'desc' });
-          const asc = [...page.messages].reverse();
-          setMessages(asc.map(toDisplay));
+          // getMessages 契约：已按时间升序返回
+          setMessages(page.messages.map(toDisplay));
           // olderCursor 已按协议差异归一化（v1=previous / v2=next）
           setHistoryCursor(page.olderCursor);
           historyCursorRef.current = page.olderCursor;
@@ -349,6 +378,7 @@ export default function ChatPage() {
       // 注意：这里不中止发送请求。服务端会继续生成，完成后由 sendPrompt 拉取权威消息，
       // 并给会话累加未读数（切页不再丢回复）。只有用户点"停止"才真正 abort。
       clearTimeout(draftTimerRef.current);
+      clearStreamFlush();
       // 卸载时把未保存的草稿落盘
       const text = inputRef.current?.value ?? '';
       void saveDraft(id, text).then(() => {
@@ -377,10 +407,10 @@ export default function ChatPage() {
       const el = scrollRef.current;
       const prevHeight = el?.scrollHeight ?? 0;
       const prevTop = el?.scrollTop ?? 0;
-      const asc = [...page.messages].reverse();
+      // getMessages 契约：已按时间升序返回，直接前置
       setMessages((prev) => {
         const seen = new Set(prev.map((m) => m.id));
-        return [...asc.map(toDisplay).filter((m) => !seen.has(m.id)), ...prev];
+        return [...page.messages.map(toDisplay).filter((m) => !seen.has(m.id)), ...prev];
       });
       // 服务端在末尾仍会返回 cursor，因此以"本页为空"作为到底判据
       if (page.messages.length === 0) {
@@ -503,22 +533,23 @@ export default function ChatPage() {
         return;
       }
 
-      // 展示合并：去掉与本次发送文本相同的用户回声（保留乐观气泡），流式气泡由首条新消息替换
+      // 展示合并：去掉与本次发送文本相同的用户回声（保留乐观气泡）；
+      // 其余按 id 覆盖（流式固化消息 → 权威消息），新消息追加到末尾。
       const displayNew = newMessages.filter(
         (m) => !(m.info.role === 'user' && plainText(m).trim() === text),
       );
       setMessages((prev) => {
-        let cleaned = prev.filter((m) => m.id !== loadingId);
-        const streamIdx = cleaned.findIndex((m) => m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined);
-        if (streamIdx >= 0) {
-          cleaned = [...cleaned];
-          if (displayNew.length > 0) {
-            cleaned[streamIdx] = toDisplay(displayNew[0]);
-            return [...cleaned, ...displayNew.slice(1).map(toDisplay)];
-          }
-          return cleaned.filter((m) => !(m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined));
+        const byId = new Map(
+          prev.filter((m) => m.id !== loadingId).map((m) => [m.id, m] as const),
+        );
+        for (const m of displayNew) {
+          const d = toDisplay(m);
+          byId.set(d.id, d);
         }
-        return [...cleaned, ...displayNew.map(toDisplay)];
+        // 丢弃仍在流式中的气泡（内容已被权威消息接管）
+        return [...byId.values()].filter(
+          (m) => !(m.isLoading || m.streamText !== undefined || m.streamReasoning !== undefined),
+        );
       });
       streamingRef.current = null;
       setStreaming(null);
@@ -559,6 +590,7 @@ export default function ChatPage() {
 
   const handleStop = useCallback(async () => {
     abortRef.current?.abort();
+    clearStreamFlush();
     const session = useSessions.getState().sessions.find((x) => x.id === id);
     const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
     if (be && session?.remoteSessionId) {
@@ -591,7 +623,7 @@ export default function ChatPage() {
   if (!meta || !backend) {
     return (
       <div className="flex h-full flex-col bg-page">
-        <TopBar title="会话不存在" />
+        <PageHeader title="会话不存在" back />
         <div className="flex flex-1 items-center justify-center text-sm text-secondary">
           该会话已被删除，<button className="text-accent" onClick={() => navigate('/')}>返回列表</button>
         </div>
@@ -613,8 +645,9 @@ export default function ChatPage() {
   const shown = streamingDisplay ? [...messages, streamingDisplay] : messages;
 
   return (
-    <div className="flex h-full flex-col bg-subtle">
-      <TopBar
+    <div className="relative flex h-full flex-col bg-subtle">
+      <PageHeader
+        back
         title={meta.title}
         subtitle={`${backendLabel}${sseConnected ? '' : ' · 未连接事件流'}`}
         right={
@@ -629,7 +662,10 @@ export default function ChatPage() {
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onScroll={(e) => {
           const el = e.currentTarget;
-          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          // 只有真正贴底（≤2px）才算"跟随中"，避免向下阅读时被强行吸底
+          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+          nearBottomRef.current = atBottom;
+          setShowScrollDown(!atBottom);
         }}
       >
         <div ref={topSentinelRef} className="flex h-8 items-center justify-center text-[11px] text-muted">
@@ -641,7 +677,7 @@ export default function ChatPage() {
               ? '没有更多消息'
               : ''}
         </div>
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-1 pb-3 pt-1">
+        <div className="content-col flex flex-col gap-1 px-3 pb-3 pt-1">
           {shown.map((m) => <MessageView key={m.id} message={m} />)}
         </div>
         {shown.length === 0 && (
@@ -651,6 +687,18 @@ export default function ChatPage() {
           </div>
         )}
       </div>
+
+      {/* 回到底部（用户上滑离开底部时出现） */}
+      {showScrollDown && (
+        <button
+          onClick={() => scrollToBottom(true)}
+          className="absolute bottom-24 right-4 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-secondary shadow-sm transition-colors hover:text-accent"
+          aria-label="回到底部"
+          title="回到底部"
+        >
+          ↓
+        </button>
+      )}
 
       {/* 权限审批弹层 */}
       <Sheet open={!!permission} title="权限请求" onClose={() => setPermission(null)}>
@@ -673,9 +721,9 @@ export default function ChatPage() {
         </div>
       </Sheet>
 
-      {/* 输入区 */}
-      <div className="pb-safe border-t border-line bg-surface p-2.5">
-        <div className="mx-auto flex w-full max-w-[760px] items-end gap-2">
+      {/* 输入区：整块卡片，聚焦时描边强调色 */}
+      <div className="pb-safe bg-subtle px-3 pb-3 pt-2">
+        <div className="content-col flex items-end gap-2 rounded-[22px] border border-line bg-surface p-1.5 pl-3 transition-colors focus-within:border-accent/60">
           <textarea
             ref={inputRef}
             value={input}
@@ -688,12 +736,12 @@ export default function ChatPage() {
             }}
             rows={1}
             placeholder="发送指令…"
-            className="max-h-32 min-h-[42px] flex-1 resize-none rounded-3xl border border-line bg-page px-4 py-2.5 text-[15px] outline-none focus:border-accent"
+            className="max-h-32 min-h-[28px] flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-7 outline-none placeholder:text-muted"
           />
           <button
             onClick={() => (sending ? void handleStop() : void handleSend())}
             disabled={!sending && !input.trim()}
-            className="h-[42px] shrink-0 rounded-full bg-accent px-5 text-sm font-medium text-white disabled:opacity-40"
+            className="h-9 shrink-0 rounded-full bg-accent px-4 text-sm font-medium text-white transition-opacity disabled:opacity-40"
           >
             {sending ? '停止' : '发送'}
           </button>

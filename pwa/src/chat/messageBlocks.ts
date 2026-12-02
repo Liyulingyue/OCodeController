@@ -56,7 +56,8 @@ export function buildBlocks(message: OpenCodeMessage): RenderBlock[] {
       case 'reasoning':
         flushText();
         flushSteps();
-        if (part.text) blocks.push({ kind: 'thought', content: part.text });
+        // 空思考块不渲染（否则会出现一个没有内容的折叠条）
+        if (part.text?.trim()) blocks.push({ kind: 'thought', content: part.text });
         break;
       case 'step-start':
         flushText();
