@@ -48,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    // 反代密钥：文件 > 命令行 > 自动随机生成（默认即安全，而非"不配就不设防"）
+    // 反代密钥：文件 > 命令行 > 不配（则不做门禁，仅告警）
     // （必须在日志初始化之后，否则这提示打不出来）
     let token = match (&config.proxy_token_file, &config.proxy_token) {
         (Some(path), _) => match std::fs::read_to_string(path) {
@@ -59,27 +59,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
         (None, Some(t)) => Some(t.trim().to_string()),
-        (None, None) => {
-            let t = format!(
-                "{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            );
-            tracing::warn!(
-                "
-================ 反代密钥（自动生成） ================
-  {t}
-  请复制到 PWA「我的 → 反代密钥」；
-  也可用 --proxy-token / --proxy-token-file 固定此值。
-======================================================"
-            );
-            Some(t)
-        }
+        (None, None) => None,
     };
-    if let Some(t) = &token {
-        if t.len() < 16 {
+    match &token {
+        Some(t) if t.len() < 16 => {
             tracing::warn!("反代密钥只有 {} 字符，建议至少 16 位", t.len());
         }
+        Some(_) => tracing::info!("反代密钥已启用：所有转发请求需带 X-Proxy-Token"),
+        None => tracing::warn!(
+            "未配置反代密钥：任何知道反代地址的人都能用它转发（建议 --proxy-token 或 --proxy-token-file）"
+        ),
     }
     config.proxy_token = token;
 

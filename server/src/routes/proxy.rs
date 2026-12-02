@@ -243,10 +243,8 @@ fn check_proxy_token(state: &AppState, auth: &RequestAuth) -> Result<(), Respons
             }
             Ok(())
         }
-        None => Err(json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "服务端未启用反代密钥（--proxy-token），拒绝所有转发",
-        )),
+        // 未配置密钥 → 不做门禁（由部署者自行决定是否启用）
+        None => Ok(()),
     }
 }
 

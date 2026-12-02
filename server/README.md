@@ -73,7 +73,7 @@ cargo test                   # 单元测试
 | `--redeem-member` / `--redeem-vip` | `REDEEM_MEMBER` / `REDEEM_VIP` | `MEMBER2025` / `VIP2025` | 兑换码 |
 | `--cors-origins` | `CORS_ORIGINS` | `*` | 允许的跨域来源（逗号分隔） |
 | `--oc-target-policy` | `OC_TARGET_POLICY` | `any` | 地址式转发准入：`any` / `private`（仅内网）/ `off` |
-| `--proxy-token` | `PROXY_TOKEN` | 无 | 反代密钥（`X-Proxy-Token` 头）；未配则自动随机生成并打印 |
+| `--proxy-token` | `PROXY_TOKEN` | 无 | 反代密钥（`X-Proxy-Token` 头）；不配则不做门禁 |
 | `--proxy-token-file` | `PROXY_TOKEN_FILE` | 无 | 从文件读反代密钥（Docker/K8s secret） |
 | `--oc-deny-cidr` | `OC_DENY_CIDR` | 无 | 禁止转发的网段（CIDR，逗号分隔） |
 | `--upstream-ca` | `UPSTREAM_CAS` | 无 | 信任自签 CA（PEM，可重复/逗号分隔） |
@@ -189,18 +189,18 @@ PWA 侧：后端管理里填别名并勾选「使用别名访问」→ 保存时
 
 **反代与普通服务不同**：普通服务被攻击只影响它自己，而反代**通向它能到达的一切**——
 地址式转发一旦无门槛，别人就能借你的服务器去访问你的内网、你的云元数据端点。
-所以密钥是**默认存在**的，而不是"配了才有"：
+所以可以给这台反代配一把"钥匙"：**知道反代地址没用，还得知道密钥**。
 
 | 来源 | 说明 |
 |---|---|
 | `--proxy-token-file <path>` | 密钥文件（Docker/K8s secret 友好），**优先级最高** |
 | `--proxy-token <KEY>` / `PROXY_TOKEN` | 直接指定 |
-| **（都没配）自动随机生成** | 启动日志里醒目打印 64 位十六进制；复制到 PWA「我的 → 反代密钥」即可 |
+| **不配** | **不做门禁**（任何知道反代地址的人都能转发）→ 启动日志会告警提醒 |
 
 ```bash
-ocode-server                       # 自动生成，日志里打印
-ocode-server --proxy-token "$(openssl rand -hex 24)"
-PROXY_TOKEN=... ocode-server       # 环境变量
+ocode-server --proxy-token "$(openssl rand -hex 24)"     # 推荐
+PROXY_TOKEN=... ocode-server                             # 环境变量
+ocode-server --proxy-token-file /run/secrets/proxy_token # secret 文件
 ```
 
 **所有转发模式一律校验**（地址式 / 静态上游 / 别名 / id），请求须带
