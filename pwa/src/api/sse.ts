@@ -7,6 +7,7 @@ import { fetchEventSource } from '@microsoft/fetch-event-source';
 import { cachedProtocol, detectProtocol, type ProtocolVersion } from './protocol';
 import type { BackendRef } from './types';
 import { authHeaders, backendUrl } from './util';
+import { proxyBaseFor } from './transport';
 
 export type AppSseEvent =
   | { kind: 'connected' }
@@ -175,17 +176,25 @@ export async function connectEventStream(
   const normalize = protocol === 'v2' ? normalizeV2 : normalizeV1;
   // 数组型 query 参数需重复传（types=a&types=b），逗号分隔服务端无法解析
   const typesParam = SUBSCRIBED_TYPES.map((t) => `types=${encodeURIComponent(t)}`).join('&');
-  const url =
+  const buildUrl = (base: string) =>
     protocol === 'v2'
-      ? `${backendUrl(backend)}/api/event?${typesParam}`
-      : `${backendUrl(backend)}/event?directory=${encodeURIComponent(directory)}`;
+      ? `${base}/api/event?${typesParam}`
+      : `${base}/event?directory=${encodeURIComponent(directory)}`;
+  const directBase = backendUrl(backend);
+  const url = buildUrl(directBase);
+  // 直连失败（多为 CORS 预检被拒）→ 改走反代：反代会回显来源，必成
+  const proxyBase = proxyBaseFor(backend);
+  const viaProxyUrl = proxyBase ? buildUrl(proxyBase) : null;
 
   (async () => {
     let connectedBefore = false;
+    // 当前使用的地址：直连失败后自动切到反代
+    let currentUrl = url;
+    let triedProxy = false;
     while (!disposed) {
       try {
         handlers.onStatusChange?.(false);
-        await fetchEventSource(url, {
+        await fetchEventSource(currentUrl, {
           signal: controller.signal,
           headers: authHeaders(backend),
           openWhenHidden: true, // 切后台不断流：状态/未读依赖事件
@@ -218,6 +227,12 @@ export async function connectEventStream(
         });
       } catch {
         if (disposed) break;
+        // 直连失败 → 若有反代且还没试过，改走反代重试
+        if (!triedProxy && viaProxyUrl && currentUrl === url) {
+          triedProxy = true;
+          currentUrl = viaProxyUrl;
+          continue;
+        }
       }
       // 无论异常结束还是服务端主动关闭，都延迟后再连，避免热循环
       if (disposed) break;

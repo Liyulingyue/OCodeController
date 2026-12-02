@@ -110,6 +110,55 @@ export function backendUrl(backend: BackendRef): string {
   return transportUrl(backend.url);
 }
 
+/** 强制走反代的基址（无反代地址时返回 null） */
+export function proxyBaseFor(backend: BackendRef): string | null {
+  if (!proxyRoot) return null;
+  if (usesAliasMode(backend)) return `${proxyRoot}/oc/${encodeURIComponent(backend.alias as string)}`;
+  const raw = (backend.url || '').trim().replace(/\/+$/, '');
+  if (!raw) return null;
+  try {
+    if (new URL(raw).pathname.startsWith('/oc/')) return null; // 已经是反代路径
+  } catch {
+    return null;
+  }
+  return `${proxyRoot}/oc/${toBase64Url(raw)}`;
+}
+
+/**
+ * 请求后端：**先直连，失败（多为 CORS 预检被拒）自动改走反代重试一次**。
+ * 直连快（少一跳），但跨源且后端不放行我们的来源时会失败；反代会回显来源，必成。
+ * 仅在 auto 模式下回退：always 已经走反代，off 明确禁用反代。
+ */
+export async function backendFetch(
+  backend: BackendRef,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const headers = {
+    ...transportHeaders(backend, Boolean(init.body)),
+    ...((init.headers as Record<string, string>) ?? {}),
+  };
+  const direct = backendUrl(backend) + path;
+  try {
+    return await fetch(direct, { ...init, headers });
+  } catch (e) {
+    if (proxyMode !== 'auto') throw e;
+    const viaProxy = proxyBaseFor(backend);
+    if (!viaProxy || viaProxy + path === direct) throw e;
+    try {
+      return await fetch(viaProxy + path, { ...init, headers });
+    } catch (e2) {
+      // 反代也失败：抛出原始错误（更贴近真实原因），并附上反代的错误
+      throw new Error(`${describeError(e)}；经服务器转发也失败：${describeError(e2)}`);
+    }
+  }
+}
+
+function describeError(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
 /** 请求头（模式感知）：
  *  - 别名式：账户令牌（Bearer），不带上游凭据
  *  - 地址式：opencode 凭据（Basic）

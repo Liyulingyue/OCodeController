@@ -11,7 +11,7 @@ import type {
   HealthResult, MessagePage, PermissionRequest, ProtocolClient,
 } from './protocol';
 import { cachedVersion } from './protocol';
-import { authHeaders, backendUrl, OpenCodeApiError, parseModelRef } from './util';
+import { backendFetch, OpenCodeApiError, parseModelRef } from './util';
 
 // ---- v2 原始类型（只声明用到的字段） ----
 
@@ -95,9 +95,8 @@ async function v2Fetch(
     init.signal.addEventListener('abort', () => controller.abort(), { once: true });
   }
   try {
-    const res = await fetch(backendUrl(backend) + path, {
+    const res = await backendFetch(backend, path, {
       ...init,
-      headers: { ...authHeaders(backend, Boolean(init.body)), ...(init.headers ?? {}) },
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -233,14 +232,14 @@ export const clientV2: ProtocolClient = {
     if (known) return { protocol: 'v2', version: known };
     let res: Response;
     try {
-      res = await fetch(backendUrl(backend) + '/api/info', {
-        headers: authHeaders(backend),
+      res = await backendFetch(backend, '/api/info', {
         signal: AbortSignal.timeout(5000),
       });
     } catch (e) {
       throw new OpenCodeApiError(
         `无法访问 /api/info（${e instanceof Error ? e.message : '网络错误'}）。` +
-        '新版 opencode serve 从其它源访问需加 --cors <PWA源>',
+        '新版 opencode serve 从其它源访问需加 --cors <PWA源>；' +
+        '或在「我的 → 后端服务器」填服务器地址，让请求经它转发',
         undefined,
       );
     }

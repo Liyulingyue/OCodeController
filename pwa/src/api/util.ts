@@ -1,8 +1,8 @@
 // API 层共享工具：UTF-8 安全的 base64、鉴权头、错误类型
 import type { BackendRef } from './types';
-import { backendUrl, toBase64Utf8, transportHeaders } from './transport';
+import { backendFetch, backendUrl, toBase64Utf8, transportHeaders } from './transport';
 
-export { toBase64Utf8 };
+export { toBase64Utf8, backendFetch };
 
 export class OpenCodeApiError extends Error {
   constructor(message: string, public status?: number) {

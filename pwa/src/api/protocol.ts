@@ -5,7 +5,7 @@
 // 渲染层与页面不感知协议差异。契约依据：pwa/docs/opencode-api.md
 
 import type { BackendRef, OpenCodeMessage, OpenCodeProviderModel, OpenCodeSession } from './types';
-import { authHeaders, backendUrl } from './util';
+import { backendFetch } from './util';
 
 export type ProtocolVersion = 'v1' | 'v2';
 
@@ -137,8 +137,7 @@ async function probe(
 ): Promise<{ status: number; version?: string }> {
   // 探测也要带正确的头：别名式带账户令牌，地址式带 opencode 凭据
   // 每个探测独立超时：早前共用一个 5s 预算，第一个慢就把后面全拖死
-  const res = await fetch(backendUrl(backend) + path, {
-    headers: authHeaders(backend),
+  const res = await backendFetch(backend, path, {
     signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
   });
   let version: string | undefined;
