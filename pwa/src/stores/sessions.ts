@@ -2,6 +2,7 @@
 // 一个「会话」= 本地配置项，绑定某个后端 + 工作目录，首次发消息时惰性创建远程会话（remoteSessionId）。
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { newId } from '../id';
 
 export interface SessionMeta {
   id: string;
@@ -48,9 +49,7 @@ interface SessionsState {
   detachBackend: (backendId: string) => void;
 }
 
-function newId(): string {
-  return crypto.randomUUID();
-}
+
 
 /**
  * 列表排序键：

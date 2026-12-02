@@ -16,6 +16,7 @@ import { useBackends } from '../stores/backends';
 import { useSessions } from '../stores/sessions';
 import { useSettings } from '../stores/settings';
 import { appendMessages, loadDraft, loadMessages, saveDraft } from '../db/store';
+import { newId } from '../id';
 
 interface PendingPermission {
   requestId: string;
@@ -24,7 +25,7 @@ interface PendingPermission {
 }
 
 function localId(prefix: string): string {
-  return `${prefix}-${crypto.randomUUID()}`;
+  return `${prefix}-${newId()}`;
 }
 
 function userRawMessage(text: string): OpenCodeMessage {

@@ -1,6 +1,7 @@
 // OpenCode 后端配置 store（persist）
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { newId } from '../id';
 
 export interface Backend {
   id: string;
@@ -26,9 +27,7 @@ interface BackendsState {
   byId: (id: string) => Backend | undefined;
 }
 
-function newId(): string {
-  return crypto.randomUUID();
-}
+
 
 export const useBackends = create<BackendsState>()(
   persist(
