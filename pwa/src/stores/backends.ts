@@ -12,6 +12,8 @@ export interface Backend {
   alias?: string;
   /** 启用别名式访问（走 /oc/<alias>，凭据由服务端注入） */
   viaAlias?: boolean;
+  /** 是否参与云同步（关掉则该后端只留在本机） */
+  syncEnabled?: boolean;
   source?: 'container';
 }
 

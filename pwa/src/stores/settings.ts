@@ -2,11 +2,16 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { applyThemeToDocument } from '../theme/themes';
+import type { ProxyMode } from '../api/types';
 
 export type DarkMode = 'system' | 'light' | 'dark';
 export type HistoryLoadMode = 'all' | 'latest';
-/** 反代模式：auto=仅 https 页面访问 http 后端时自动走反代；always=所有 opencode 流量都走反代 */
-export type ProxyMode = 'auto' | 'always';
+/** 反代模式：off=永不走反代；auto=仅 https 页面访问 http 后端时走；always=所有流量都走 */
+export type { ProxyMode } from '../api/types';
+/** 同步模式：off=不同步；manual=手动触发；auto=变更后自动上传 */
+export type SyncMode = 'off' | 'manual' | 'auto';
+/** 拉取策略：merge=只补本地缺的；overwrite=服务端覆盖本地同 id 项 */
+export type PullStrategy = 'merge' | 'overwrite';
 
 interface SettingsState {
   theme: string;
@@ -21,6 +26,18 @@ interface SettingsState {
    * 同一个 ocode-server 既做账户 API，又做 opencode 转发。
    */
   proxyMode: ProxyMode;
+  /** 同步模式 */
+  syncMode: SyncMode;
+  /** 同步范围：后端配置 */
+  syncBackends: boolean;
+  /** 同步范围：会话元数据 */
+  syncSessions: boolean;
+  /** 同步范围：消息内容（体积大、含隐私，默认关闭） */
+  syncMessages: boolean;
+  /** 是否把 opencode 凭据一并上云（关掉则服务端无法注入凭据 → 别名式不可用） */
+  syncCredentials: boolean;
+  /** 拉取策略 */
+  pullStrategy: PullStrategy;
   setTheme: (theme: string) => void;
   setDarkMode: (mode: DarkMode) => void;
   setEnableMarkdown: (v: boolean) => void;
@@ -29,6 +46,12 @@ interface SettingsState {
   setDisplayUsername: (name: string) => void;
   addRecentPath: (path: string) => void;
   setProxyMode: (mode: ProxyMode) => void;
+  setSyncMode: (mode: SyncMode) => void;
+  setSyncBackends: (v: boolean) => void;
+  setSyncSessions: (v: boolean) => void;
+  setSyncMessages: (v: boolean) => void;
+  setSyncCredentials: (v: boolean) => void;
+  setPullStrategy: (s: PullStrategy) => void;
 }
 
 function systemPrefersDark(): boolean {
@@ -51,6 +74,12 @@ export const useSettings = create<SettingsState>()(
       displayUsername: 'User',
       recentPaths: [],
       proxyMode: 'auto',
+      syncMode: 'manual',
+      syncBackends: true,
+      syncSessions: true,
+      syncMessages: false,
+      syncCredentials: true,
+      pullStrategy: 'merge',
 
       setTheme: (theme) => { set({ theme }); applyTheme(); },
       setDarkMode: (darkMode) => { set({ darkMode }); applyTheme(); },
@@ -64,6 +93,12 @@ export const useSettings = create<SettingsState>()(
         set({ recentPaths: [path, ...rest].slice(0, 10) });
       },
       setProxyMode: (proxyMode) => set({ proxyMode }),
+      setSyncMode: (syncMode) => set({ syncMode }),
+      setSyncBackends: (syncBackends) => set({ syncBackends }),
+      setSyncSessions: (syncSessions) => set({ syncSessions }),
+      setSyncMessages: (syncMessages) => set({ syncMessages }),
+      setSyncCredentials: (syncCredentials) => set({ syncCredentials }),
+      setPullStrategy: (pullStrategy) => set({ pullStrategy }),
     }),
     { name: 'ocode-settings' },
   ),

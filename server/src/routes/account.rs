@@ -282,6 +282,7 @@ async fn get_sync(State(state): State<AppState>, user: AuthUser) -> ApiResult<im
             alias: r.alias,
         })
         .collect();
+    let messages = state.db.list_messages(&user.id)?;
     let sessions = state
         .db
         .list_sessions(&user.id)?
@@ -297,7 +298,7 @@ async fn get_sync(State(state): State<AppState>, user: AuthUser) -> ApiResult<im
             last_access: r.last_access.map(|d| crate::datetime::to_iso(&d)),
         })
         .collect();
-    Ok((StatusCode::OK, Json(SyncResponse { backends, sessions })))
+    Ok((StatusCode::OK, Json(SyncResponse { backends, sessions, messages })))
 }
 
 /// 全量替换：upsert + 删除缺失项（推空数组即清空该类）
@@ -321,6 +322,11 @@ async fn put_sync(
             seen.push(a);
         }
     }
-    let (backends, sessions) = state.db.sync_replace(&user.id, &body.backends, &body.sessions)?;
-    Ok((StatusCode::OK, Json(SyncResponse { backends, sessions })))
+    let (backends, sessions, messages) = state.db.sync_replace(
+        &user.id,
+        &body.backends,
+        &body.sessions,
+        body.messages.as_deref(),
+    )?;
+    Ok((StatusCode::OK, Json(SyncResponse { backends, sessions, messages })))
 }

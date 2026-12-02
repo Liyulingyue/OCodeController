@@ -1,6 +1,9 @@
 // OpenCode 后端与账户服务器的类型定义
 // 契约依据：pwa/docs/opencode-api.md
 
+/** 反代模式：off=永不走反代；auto=仅 https 页面访问 http 后端时走；always=所有流量都走 */
+export type ProxyMode = 'off' | 'auto' | 'always';
+
 export interface BackendRef {
   url: string;
   username?: string;
@@ -9,6 +12,8 @@ export interface BackendRef {
   alias?: string;
   /** 是否启用别名式访问 */
   viaAlias?: boolean;
+  /** 是否参与云同步 */
+  syncEnabled?: boolean;
 }
 
 export interface OpenCodeSession {
@@ -137,7 +142,14 @@ export interface SyncSessionPayload {
   last_access: string | null;
 }
 
+export interface SyncMessagePayload {
+  session_id: string;
+  messages: unknown[];
+}
+
 export interface SyncPayload {
   backends: SyncBackendPayload[];
   sessions: SyncSessionPayload[];
+  /** 消息内容（可选；服务端未启用/老服务端会缺省） */
+  messages?: SyncMessagePayload[];
 }

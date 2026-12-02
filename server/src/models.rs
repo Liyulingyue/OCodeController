@@ -175,12 +175,25 @@ pub struct SessionUpdate {
 pub struct SyncResponse {
     pub backends: Vec<BackendConfigSync>,
     pub sessions: Vec<SessionSync>,
+    /// 消息内容（可选扩展）：老客户端不传/不收，字段缺省即为空
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<MessageContentSync>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct SyncRequest {
     pub backends: Vec<BackendConfigSync>,
     pub sessions: Vec<SessionSync>,
+    /// 消息内容（可选扩展）：缺省 → 服务端不动已有消息（老客户端兼容）
+    #[serde(default)]
+    pub messages: Option<Vec<MessageContentSync>>,
+}
+
+/// 一个会话的消息内容（原样 JSON，透传给客户端写回本地缓存）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessageContentSync {
+    pub session_id: String,
+    pub messages: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]

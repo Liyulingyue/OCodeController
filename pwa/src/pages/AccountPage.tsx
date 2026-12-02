@@ -2,13 +2,19 @@
 // 说明：反代地址就是这里的「后端服务器」地址——同一个 ocode-server 既做账户 API，
 // 又负责把 opencode 流量转发到 http 后端，因此不再单独配置反代 URL。
 import { useEffect, useState } from 'react';
-import { accountApi } from '../api/accountClient';
 import { useAuth } from '../stores/auth';
 import { useBackends } from '../stores/backends';
 import { useSessions } from '../stores/sessions';
-import { useSettings, type DarkMode, type HistoryLoadMode, type ProxyMode } from '../stores/settings';
+import {
+  useSettings,
+  type DarkMode,
+  type HistoryLoadMode,
+  type ProxyMode,
+  type PullStrategy,
+  type SyncMode,
+} from '../stores/settings';
 import { THEME_NAMES } from '../theme/themes';
-import { buildSyncPayload } from '../api/syncPayload';
+import { previewSync, pullSync as doPull, pushSync as doPush, type SyncPreview } from '../api/sync';
 
 type Panel = 'login' | 'register';
 
@@ -31,7 +37,56 @@ const LOAD_OPTIONS: Array<{ value: HistoryLoadMode; label: string; hint: string 
   { value: 'latest', label: '仅最新 20 条', hint: '仅拉取最近 20 条，上滑加载更早' },
 ];
 
+const SYNC_MODES: Array<{ value: SyncMode; label: string }> = [
+  { value: 'off', label: '关闭' },
+  { value: 'manual', label: '手动' },
+  { value: 'auto', label: '自动' },
+];
+
+const PULL_STRATEGIES: Array<{ value: PullStrategy; label: string; hint: string }> = [
+  { value: 'merge', label: '合并', hint: '只补充本机缺失的项' },
+  { value: 'overwrite', label: '覆盖', hint: '服务端覆盖本机同 id 的项' },
+];
+
+/** 一行开关（带说明） */
+function ToggleRow({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-1">
+      <div className="min-w-0">
+        <p className="text-sm">{label}</p>
+        {hint && <p className="mt-0.5 text-[10px] leading-snug text-muted">{hint}</p>}
+      </div>
+      <button
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onChange(!checked)}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+          checked ? 'bg-accent' : 'bg-line'
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
+            checked ? 'left-[22px]' : 'left-0.5'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
 const PROXY_OPTIONS: Array<{ value: ProxyMode; label: string; hint: string }> = [
+  { value: 'off', label: '关闭', hint: '永不经过服务器，直接连后端' },
   { value: 'auto', label: '自动', hint: 'https 页面访问 http 后端时自动经服务器转发' },
   { value: 'always', label: '始终', hint: '所有 opencode 流量都经服务器转发（后端是 https 但缺 CORS 时用）' },
 ];
@@ -67,10 +122,26 @@ export default function AccountPage() {
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [redeemCode, setRedeemCode] = useState('');
   const [serverDraft, setServerDraft] = useState(serverUrl);
+  const [preview, setPreview] = useState<SyncPreview | null>(null);
 
   useEffect(() => {
     setServerDraft(serverUrl);
   }, [serverUrl]);
+
+  // 同步预览：登录后显示"将要上传什么"
+  useEffect(() => {
+    if (!token) {
+      setPreview(null);
+      return;
+    }
+    let alive = true;
+    void previewSync().then((p) => {
+      if (alive) setPreview(p);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [token, settings.syncBackends, settings.syncSessions, settings.syncMessages, backends.length, sessions.length]);
 
   useEffect(() => {
     if (token) void refreshMe();
@@ -132,6 +203,32 @@ export default function AccountPage() {
     }
   }
 
+  async function runPush() {
+    setNotice(null);
+    setBusy(true);
+    try {
+      const r = await doPush();
+      setNotice({ kind: 'ok', text: r.message });
+    } catch (e) {
+      setNotice({ kind: 'err', text: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runPull() {
+    setNotice(null);
+    setBusy(true);
+    try {
+      const r = await doPull();
+      setNotice({ kind: 'ok', text: r.message });
+    } catch (e) {
+      setNotice({ kind: 'err', text: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function doRedeem() {
     setNotice(null);
     setBusy(true);
@@ -146,84 +243,7 @@ export default function AccountPage() {
     }
   }
 
-  async function pushSync() {
-    setNotice(null);
-    if (!token) {
-      setNotice({ kind: 'err', text: '请先登录' });
-      return;
-    }
-    setBusy(true);
-    try {
-      await accountApi.pushSync(serverUrl, token, buildSyncPayload(backends, sessions));
-      setNotice({ kind: 'ok', text: `已保存 ${backends.length} 个后端，${sessions.length} 个会话` });
-    } catch (e) {
-      setNotice({ kind: 'err', text: errorText(e) });
-    } finally {
-      setBusy(false);
-    }
-  }
 
-  async function pullSync() {
-    setNotice(null);
-    if (!token) {
-      setNotice({ kind: 'err', text: '请先登录' });
-      return;
-    }
-    setBusy(true);
-    try {
-      const remote = await accountApi.pullSync(serverUrl, token);
-      // merge-add-only：按 url / id 去重，不覆盖本地（对齐 legacy 行为）
-      const beStore = useBackends.getState();
-      const seStore = useSessions.getState();
-      let addedBackends = 0;
-      for (const rb of remote.backends ?? []) {
-        if (!rb.backend_url) continue;
-        if (beStore.backends.some((b) => b.url === rb.backend_url || b.id === rb.id)) continue;
-        // 保存"真实地址 + 凭据"：是否经服务器转发由传输层按反代模式决定，
-        // 因此这里不再改写成 /oc/<id>，去掉服务器地址后地址依然可用。
-        beStore.add({
-          id: rb.id,
-          url: rb.backend_url,
-          username: rb.username || '',
-          authToken: rb.auth_token || '',
-          notes: rb.remark || '',
-          alias: rb.alias || undefined,
-          viaAlias: Boolean(rb.alias),
-        });
-        addedBackends++;
-      }
-      let addedSessions = 0;
-      const latestBackends = useBackends.getState().backends;
-      for (const rs of remote.sessions ?? []) {
-        if (seStore.sessions.some((s) => s.id === rs.id)) continue;
-        const targetBackend = rs.backend_url
-          ? latestBackends.find((b) => b.url === rs.backend_url || b.id === rs.backend_id)
-          : undefined;
-        useSessions.setState((state) => ({
-          sessions: [
-            {
-              id: rs.id,
-              title: rs.title || '未命名会话',
-              backendId: targetBackend?.id || rs.backend_id || '',
-              directory: rs.directory || '/',
-              remoteSessionId: rs.remote_session_id || undefined,
-              preferredModel: rs.preferred_model || undefined,
-              lastAccess: rs.last_access ? new Date(rs.last_access).getTime() : Date.now(),
-              isWorking: false,
-              unreadCount: 0,
-            },
-            ...state.sessions,
-          ],
-        }));
-        addedSessions++;
-      }
-      setNotice({ kind: 'ok', text: `已拉取：新增 ${addedBackends} 个后端，${addedSessions} 个会话` });
-    } catch (e) {
-      setNotice({ kind: 'err', text: errorText(e) });
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <div className="min-h-full pb-6">
@@ -385,25 +405,95 @@ export default function AccountPage() {
             </div>
 
             <div className="mt-4">
-              <p className="mb-2 text-xs font-medium text-secondary">配置云同步</p>
+              <p className="mb-2 text-xs font-medium text-secondary">云同步</p>
+
+              <p className="mb-1.5 text-[11px] text-muted">同步方式</p>
               <div className="flex gap-2">
+                {SYNC_MODES.map((opt) => (
+                  <button
+                    key={opt.value}
+                    onClick={() => settings.setSyncMode(opt.value)}
+                    className={`flex-1 rounded-lg border py-2 text-xs ${
+                      settings.syncMode === opt.value
+                        ? 'border-accent bg-accent/10 font-medium text-accent'
+                        : 'border-line text-secondary'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <p className="mb-1.5 mt-3 text-[11px] text-muted">同步内容</p>
+              <div className="space-y-1">
+                <ToggleRow
+                  label="后端配置"
+                  hint="地址、用户名、备注、别名"
+                  checked={settings.syncBackends}
+                  onChange={settings.setSyncBackends}
+                />
+                <ToggleRow
+                  label="会话列表"
+                  hint="标题、目录、绑定的后端"
+                  checked={settings.syncSessions}
+                  onChange={settings.setSyncSessions}
+                />
+                <ToggleRow
+                  label="消息内容"
+                  hint="历史消息正文（体积大、含隐私，默认关闭）"
+                  checked={settings.syncMessages}
+                  onChange={settings.setSyncMessages}
+                />
+                <ToggleRow
+                  label="opencode 凭据"
+                  hint="关闭则服务端不保存密码，别名式访问将无法注入凭据"
+                  checked={settings.syncCredentials}
+                  onChange={settings.setSyncCredentials}
+                />
+              </div>
+
+              <p className="mb-1.5 mt-3 text-[11px] text-muted">拉取策略</p>
+              <div className="flex gap-2">
+                {PULL_STRATEGIES.map((opt) => (
+                  <button
+                    key={opt.value}
+                    onClick={() => settings.setPullStrategy(opt.value)}
+                    className={`flex-1 rounded-lg border py-2 text-xs ${
+                      settings.pullStrategy === opt.value
+                        ? 'border-accent bg-accent/10 font-medium text-accent'
+                        : 'border-line text-secondary'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {preview && (
+                <p className="mt-3 rounded-lg bg-page px-3 py-2 text-[11px] text-secondary">
+                  将上传：{preview.backends} 个后端 · {preview.sessions} 个会话
+                  {settings.syncMessages ? ` · ${preview.messageCount} 条消息` : ''}
+                </p>
+              )}
+
+              <div className="mt-3 flex gap-2">
                 <button
-                  onClick={() => void pushSync()}
-                  disabled={busy}
+                  onClick={() => void runPush()}
+                  disabled={busy || settings.syncMode === 'off'}
                   className="flex-1 rounded-lg border border-accent py-2 text-sm text-accent disabled:opacity-50"
                 >
-                  保存当前配置到服务器
+                  上传到服务器
                 </button>
                 <button
-                  onClick={() => void pullSync()}
-                  disabled={busy}
+                  onClick={() => void runPull()}
+                  disabled={busy || settings.syncMode === 'off'}
                   className="flex-1 rounded-lg border border-line py-2 text-sm disabled:opacity-50"
                 >
-                  获取服务器配置到本机
+                  从服务器拉取
                 </button>
               </div>
               <p className="mt-2 text-[11px] leading-relaxed text-muted">
-                推送为全量覆盖服务器数据；拉取仅新增本地缺失项，不覆盖本机修改。
+                上传为全量覆盖服务器数据；拉取按上面的策略合并或覆盖本机。
               </p>
             </div>
           </Section>

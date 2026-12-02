@@ -4,6 +4,7 @@ import { registerSW } from 'virtual:pwa-register';
 import './index.css';
 import App from './App';
 import { setAccountToken, setProxyMode, setProxyRoot, setProxyToken } from './api/transport';
+import { startAutoSync } from './api/sync';
 import { useAuth } from './stores/auth';
 import { applyTheme, useSettings } from './stores/settings';
 
@@ -21,6 +22,9 @@ useSettings.subscribe(syncTransport);
 
 registerSW({ immediate: true });
 applyTheme();
+
+// 自动同步：变更后防抖上传（仅当设置为「自动」且已登录）
+startAutoSync();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

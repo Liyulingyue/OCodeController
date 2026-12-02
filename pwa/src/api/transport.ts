@@ -14,9 +14,9 @@
 //      always 所有 opencode 流量都走（后端是 https 但缺 CORS 时也用得上）
 //
 // 例外：后端地址本身就是反代路径（/oc/<名> 形式，来自上游选择或云端同步）时原样使用。
-import type { BackendRef } from './types';
+import type { BackendRef, ProxyMode } from './types';
 
-export type ProxyMode = 'auto' | 'always';
+export type { ProxyMode };
 
 let proxyRoot = '';
 let proxyMode: ProxyMode = 'auto';
@@ -76,6 +76,8 @@ export function transportUrl(rawUrl: string): string {
     if (target.pathname.startsWith('/oc/')) return raw;
     // 与后端服务器同源 → 本来就同源可达，不必再包
     if (target.origin === new URL(proxyRoot).origin) return raw;
+    // off：永不走反代
+    if (proxyMode === 'off') return raw;
     // auto：只有 https 页面调 http 后端才会被混合内容拦截，其余直连即可
     if (proxyMode === 'auto' && !(window.location.protocol === 'https:' && target.protocol === 'http:')) {
       return raw;

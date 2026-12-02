@@ -4,7 +4,7 @@ import { useNavigate, useParams } from 'react-router';
 import TopBar from '../components/TopBar';
 import { opencodeApi } from '../api/opencodeClient';
 import { accountApi } from '../api/accountClient';
-import { buildSyncPayload } from '../api/syncPayload';
+import { buildSyncPayload } from '../api/sync';
 import { discoverUpstreams, type Upstream } from '../api/upstreams';
 import { useAuth } from '../stores/auth';
 import { useBackends } from '../stores/backends';
@@ -22,12 +22,15 @@ export default function BackendFormPage() {
   const existing = useBackends((s) => s.backends.find((b) => b.id === id));
   const accountServerUrl = useAuth((s) => s.serverUrl);
   const proxyMode = useSettings((s) => s.proxyMode);
+  const syncBackends = useSettings((s) => s.syncBackends);
+  const syncCredentials = useSettings((s) => s.syncCredentials);
 
   const [url, setUrl] = useState(existing?.url ?? '');
   const [username, setUsername] = useState(existing?.username ?? 'opencode');
   const [authToken, setAuthToken] = useState(existing?.authToken ?? '');
   const [notes, setNotes] = useState(existing?.notes ?? '');
   const [alias, setAlias] = useState(existing?.alias ?? '');
+  const [syncEnabled, setSyncEnabled] = useState(existing?.syncEnabled !== false);
   const [viaAlias, setViaAlias] = useState(existing?.viaAlias ?? false);
   const [busy, setBusy] = useState(false);
   const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle');
@@ -99,6 +102,7 @@ export default function BackendFormPage() {
       notes: notes.trim(),
       alias: aliasTrim || undefined,
       viaAlias: useAlias,
+      syncEnabled,
       source: existing?.source,
     };
     // 别名式：服务端要先登记这个别名（连同凭据），否则 /oc/<别名> 查不到
@@ -107,12 +111,20 @@ export default function BackendFormPage() {
         setError('别名访问需要先登录（「我的」页登录后再保存）');
         return;
       }
+      if (!syncBackends) {
+        setError('别名访问需要开启「后端配置」同步（我的 → 云同步）');
+        return;
+      }
+      if (!syncCredentials) {
+        setError('别名访问需要开启「opencode 凭据」同步（服务端要拿到密码才能注入）');
+        return;
+      }
       setBusy(true);
       try {
         const next = editing && id
           ? backends.map((b) => (b.id === id ? { ...b, ...payload } : b))
           : [...backends, { id: `tmp-${Date.now()}`, ...payload }];
-        await accountApi.pushSync(accountServerUrl, token, buildSyncPayload(next, sessions));
+        await accountApi.pushSync(accountServerUrl, token, await buildSyncPayload(next, sessions));
       } catch (e) {
         setError(`注册别名到服务器失败：${e instanceof Error ? e.message : String(e)}`);
         setBusy(false);
@@ -224,6 +236,16 @@ export default function BackendFormPage() {
             {viaAlias ? '✓ 使用别名访问（/oc/别名，凭据由服务器持有）' : '使用别名访问（需登录并同步到服务器）'}
           </button>
         </label>
+
+        <button
+          type="button"
+          onClick={() => setSyncEnabled((v) => !v)}
+          className={`w-full rounded-lg border px-3 py-2 text-xs ${
+            syncEnabled ? 'border-accent bg-accent/10 font-medium text-accent' : 'border-line text-secondary'
+          }`}
+        >
+          {syncEnabled ? '✓ 参与云同步' : '不参与云同步（只留在本机）'}
+        </button>
 
         <label className="block">
           <span className="mb-1 block text-xs text-secondary">备注</span>

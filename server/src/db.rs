@@ -9,8 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use crate::datetime::{now, to_iso, to_sqlite};
 use crate::error::ApiResult;
 use crate::models::{
-    BackendConfigResponse, BackendConfigSync, DeviceResponse, SessionResponse, SessionSync,
-    UserResponse,
+    BackendConfigResponse, BackendConfigSync, DeviceResponse, MessageContentSync, SessionResponse,
+    SessionSync, UserResponse,
 };
 
 /// 单连接 + 互斥锁：SQLite 写入本就串行化，单连接足够，且省去连接池依赖
@@ -163,6 +163,14 @@ impl Db {
                 is_active BOOLEAN NOT NULL DEFAULT 0,
                 updated_at DATETIME NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS message_contents (
+                session_id VARCHAR(64) PRIMARY KEY,
+                user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                payload TEXT NOT NULL,
+                updated_at DATETIME NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_message_contents_user ON message_contents (user_id);
 
             CREATE TABLE IF NOT EXISTS sessions (
                 id VARCHAR(36) PRIMARY KEY,
@@ -376,6 +384,28 @@ impl Db {
                     is_active: r.get::<_, i64>(7)? != 0,
                     updated_at: parse_dt(r.get::<_, String>(8)?),
                 })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 读回消息内容（供 GET /api/sync）
+    pub fn list_messages(&self, user_id: &str) -> ApiResult<Vec<MessageContentSync>> {
+        let conn = self.conn()?;
+        Self::list_messages_locked(&conn, user_id)
+    }
+
+    /// 读回消息内容（供 GET /api/sync）
+    fn list_messages_locked(conn: &Connection, user_id: &str) -> ApiResult<Vec<MessageContentSync>> {
+        let mut stmt = conn.prepare(
+            "SELECT session_id, payload FROM message_contents WHERE user_id = ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                let session_id: String = r.get(0)?;
+                let payload: String = r.get(1)?;
+                let messages: Vec<serde_json::Value> = serde_json::from_str(&payload).unwrap_or_default();
+                Ok(MessageContentSync { session_id, messages })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
@@ -639,7 +669,8 @@ impl Db {
         user_id: &str,
         backends: &[BackendConfigSync],
         sessions: &[SessionSync],
-    ) -> ApiResult<(Vec<BackendConfigSync>, Vec<SessionSync>)> {
+        messages: Option<&[MessageContentSync]>,
+    ) -> ApiResult<(Vec<BackendConfigSync>, Vec<SessionSync>, Vec<MessageContentSync>)> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         let stamp = to_sqlite(&now());
@@ -677,6 +708,25 @@ impl Db {
             "DELETE FROM backend_configs WHERE user_id = ?1 AND id NOT IN (SELECT value FROM json_each(?2))",
             params![user_id, serde_json::to_string(&backends.iter().map(|b| &b.id).collect::<Vec<_>>())?],
         )?;
+
+        // --- 消息内容（可选段：payload 未带 messages → 不动已有数据） ---
+        if let Some(msgs) = messages {
+            for m in msgs {
+                let payload = serde_json::to_string(&m.messages)?;
+                tx.execute(
+                    "INSERT INTO message_contents (session_id, user_id, payload, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(session_id) DO UPDATE SET payload = ?3, updated_at = ?4
+                     WHERE message_contents.user_id = ?2",
+                    params![m.session_id, user_id, payload, stamp],
+                )?;
+            }
+            // 全量替换：本次 payload 中没有的会话消息删除
+            tx.execute(
+                "DELETE FROM message_contents WHERE user_id = ?1 AND session_id NOT IN (SELECT value FROM json_each(?2))",
+                params![user_id, serde_json::to_string(&msgs.iter().map(|m| &m.session_id).collect::<Vec<_>>())?],
+            )?;
+        }
 
         // --- sessions ---
         for s in sessions {
@@ -733,6 +783,7 @@ impl Db {
                 alias: r.alias,
             })
             .collect();
+        let messages_out = Self::list_messages_locked(&conn, user_id)?;
         let sessions_out = Self::list_sessions_locked(&conn, user_id)?
             .into_iter()
             .map(|r| SessionSync {
@@ -746,7 +797,7 @@ impl Db {
                 last_access: r.last_access.map(|d| to_iso(&d)),
             })
             .collect();
-        Ok((backends_out, sessions_out))
+        Ok((backends_out, sessions_out, messages_out))
     }
 }
 
