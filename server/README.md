@@ -73,7 +73,9 @@ cargo test                   # 单元测试
 | `--redeem-member` / `--redeem-vip` | `REDEEM_MEMBER` / `REDEEM_VIP` | `MEMBER2025` / `VIP2025` | 兑换码 |
 | `--cors-origins` | `CORS_ORIGINS` | `*` | 允许的跨域来源（逗号分隔） |
 | `--oc-target-policy` | `OC_TARGET_POLICY` | `any` | 地址式转发准入：`any` / `private`（仅内网）/ `off` |
-| `--proxy-token` | `PROXY_TOKEN` | 无 | 反代访问密钥（`X-Proxy-Token` 头），限制地址式/静态上游转发 |
+| `--proxy-token` | `PROXY_TOKEN` | 无 | 反代密钥（`X-Proxy-Token` 头）；未配则自动随机生成并打印 |
+| `--proxy-token-file` | `PROXY_TOKEN_FILE` | 无 | 从文件读反代密钥（Docker/K8s secret） |
+| `--oc-deny-cidr` | `OC_DENY_CIDR` | 无 | 禁止转发的网段（CIDR，逗号分隔） |
 | `--upstream-ca` | `UPSTREAM_CAS` | 无 | 信任自签 CA（PEM，可重复/逗号分隔） |
 | `--insecure-upstream` | `INSECURE_UPSTREAM` | `false` | 跳过上游 TLS 校验（仅限受控内网） |
 
@@ -183,17 +185,42 @@ PWA 侧：后端管理里填别名并勾选「使用别名访问」→ 保存时
 另外，**所有模式都禁止转发到云元数据地址**（`169.254.169.254`、`fd00:ec2::254`、
 `100.100.100.200`、`metadata.google.internal` 等）——否则等于把服务器的 IAM 凭据送人。
 
-### 访问密钥 `--proxy-token`
+### 反代密钥（这台反代的"钥匙"）
 
-反代暴露到公网时，地址式转发等于"开放代理"。配置访问密钥后，
-地址式 / 静态上游转发必须带 `X-Proxy-Token: <密钥>`（恒定时间比较）：
+**反代与普通服务不同**：普通服务被攻击只影响它自己，而反代**通向它能到达的一切**——
+地址式转发一旦无门槛，别人就能借你的服务器去访问你的内网、你的云元数据端点。
+所以密钥是**默认存在**的，而不是"配了才有"：
+
+| 来源 | 说明 |
+|---|---|
+| `--proxy-token-file <path>` | 密钥文件（Docker/K8s secret 友好），**优先级最高** |
+| `--proxy-token <KEY>` / `PROXY_TOKEN` | 直接指定 |
+| **（都没配）自动随机生成** | 启动日志里醒目打印 64 位十六进制；复制到 PWA「我的 → 反代密钥」即可 |
 
 ```bash
+ocode-server                       # 自动生成，日志里打印
 ocode-server --proxy-token "$(openssl rand -hex 24)"
+PROXY_TOKEN=... ocode-server       # 环境变量
 ```
 
-PWA 侧在「我的 → 反代服务 / 后端 URL」里填同一个值（随请求带 `X-Proxy-Token` 头）。
-别名式走账户 JWT 认证，不需要这个密钥。
+**所有转发模式一律校验**（地址式 / 静态上游 / 别名 / id），请求须带
+`X-Proxy-Token: <密钥>`，否则一律 401（恒定时间比较，防时序侧信道）。
+密钥不对 → 服务端回 `{"detail":"反代密钥错误或未提供（X-Proxy-Token）"}`，
+PWA 会把这句话直接显示出来。
+
+> 密钥是**服务级入场券**，账户 JWT 是**用户级权限**——两层锁各管各的：
+> 密钥决定"能不能用这台反代"，JWT 决定"能用你的哪些后端"。
+
+### 禁止网段 `--oc-deny-cidr`
+
+公网部署时，把自己的内网显式排除在反代之外（防被别人当跳板探内网）：
+
+```bash
+ocode-server --oc-deny-cidr 192.168.0.0/16,10.0.0.0/8
+```
+
+命中则 403 `目标在禁止网段内`。主机名会先 DNS 解析再逐 IP 判定。
+（云元数据地址 `169.254.169.254` 等**无论配置什么都拒绝**。）
 
 ### 上游是自签 https 时
 

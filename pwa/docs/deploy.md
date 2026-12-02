@@ -207,13 +207,26 @@ PWA 的「反代服务 / 后端 URL」默认为空，需在「我的」页自行
 面板上方会显示「将上传：N 个后端 · M 个会话 · K 条消息」，上传前可先看清楚。
 单个后端可在「后端管理 → 配置」里关掉「参与云同步」，让它只留在本机。
 
+### 反代密钥（必须配）
+
+反代是"通向它能到达的一切"的门，所以密钥**默认就有**：
+
+```bash
+ocode-server                                  # 未配置 → 自动随机生成，启动日志打印
+ocode-server --proxy-token <密钥>             # 或自己指定
+ocode-server --proxy-token-file /run/secrets/proxy_token   # Docker/K8s secret
+```
+
+PWA 侧在「我的 → 反代服务 / 后端 URL → 反代密钥」填同一个值（请求带 `X-Proxy-Token` 头）。
+**密钥不对 → 所有转发一律 401**，界面会直接显示「反代密钥错误或未提供」。
+
 ### 反代暴露到公网时
 
 ```bash
-ocode-server --proxy-token <密钥> --oc-target-policy private
+ocode-server --proxy-token <密钥> --oc-target-policy private --oc-deny-cidr 192.168.0.0/16
 ```
-- `--proxy-token`：地址式/静态上游转发必须带 `X-Proxy-Token`（PWA 在「我的」页填同一个值）
 - `--oc-target-policy private`：只允许转发到内网/回环地址；云元数据地址（`169.254.169.254` 等）一律拒绝
+- `--oc-deny-cidr`：把指定网段（例：自己的内网）也排除掉，避免反代被当成探内网的跳板
 - 上游是自签 https 的 opencode：加 `--upstream-ca <ca.pem>`（需 CA 证书）或 `--insecure-upstream`
 
 ## 故障排查

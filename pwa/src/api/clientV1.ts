@@ -41,8 +41,8 @@ async function v1Fetch(
     if (!res.ok) {
       let msg = `请求失败 (HTTP ${res.status})`;
       try {
-        const body = (await res.json()) as { error?: { message?: string }; message?: string };
-        msg = body?.error?.message || body?.message || msg;
+        const body = (await res.json()) as { error?: { message?: string }; message?: string; detail?: string };
+        msg = body?.error?.message || body?.message || body?.detail || msg;
       } catch { /* 保留默认 */ }
       throw new OpenCodeApiError(msg, res.status);
     }

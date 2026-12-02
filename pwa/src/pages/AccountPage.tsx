@@ -278,12 +278,15 @@ export default function AccountPage() {
           <input
             value={proxyToken}
             onChange={(e) => setProxyToken(e.target.value)}
-            placeholder="访问密钥（服务端配置了 --proxy-token 时填）"
+            placeholder="反代密钥（服务端启动日志里的那串）"
             className="w-full rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
             autoComplete="off"
           />
           <p className="mt-1 text-[11px] leading-relaxed text-muted">
-            可选。反代暴露在公网时用它限制使用者（随请求带 X-Proxy-Token 头）。
+            这台反代的钥匙：服务端启动日志会打印（未配置时自动随机生成），
+            或用 <code className="text-secondary">--proxy-token</code> /
+            <code className="text-secondary">--proxy-token-file</code> 指定。
+            密钥不对则所有转发都会被拒绝。
           </p>
         </div>
 

@@ -190,7 +190,13 @@ export async function connectEventStream(
           headers: authHeaders(backend),
           openWhenHidden: true, // 切后台不断流：状态/未读依赖事件
           async onopen(res) {
-            if (!res.ok) throw new Error(`SSE 连接失败 (HTTP ${res.status})`);
+            if (!res.ok) {
+              throw new Error(
+                res.status === 401
+                  ? 'SSE 连接失败 (HTTP 401)：若经过反代，请检查「我的 → 反代密钥」是否与服务端一致'
+                  : `SSE 连接失败 (HTTP ${res.status})`,
+              );
+            }
             handlers.onStatusChange?.(true);
             // 重连成功：断线期间的事件已丢失，通知调用方用权威消息补齐
             if (connectedBefore) handlers.onEvent({ kind: 'resync' });

@@ -103,8 +103,8 @@ async function v2Fetch(
       let msg = `请求失败 (HTTP ${res.status})`;
       try {
         // Effect 错误体：{_tag, message, ...}
-        const body = (await res.json()) as { message?: string; _tag?: string };
-        msg = body?.message || (body?._tag ? `${body._tag}` : msg);
+        const body = (await res.json()) as { message?: string; _tag?: string; detail?: string };
+        msg = body?.message || body?.detail || (body?._tag ? `${body._tag}` : msg);
       } catch { /* 保留默认 */ }
       throw new OpenCodeApiError(msg, res.status);
     }

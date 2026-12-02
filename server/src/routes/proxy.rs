@@ -228,18 +228,47 @@ struct Target {
     strip_auth: bool,
 }
 
-/// 地址式 / 静态上游的门禁：配置了 --proxy-token 就必须带对
+/// 反代门禁：这台反代是一扇"通向它能到达的一切"的门，必须有钥匙。
+/// 密钥来源：--proxy-token-file > --proxy-token > 启动时自动生成（默认即安全）。
+/// 所有模式（地址式 / 静态上游 / 别名 / id）一律校验。
 fn check_proxy_token(state: &AppState, auth: &RequestAuth) -> Result<(), Response> {
-    if let Some(expected) = state.config.proxy_token() {
-        let given = auth.proxy_token.as_deref().unwrap_or("");
-        if !constant_time_eq(given, expected) {
-            return Err(json_error(
-                StatusCode::UNAUTHORIZED,
-                "invalid or missing X-Proxy-Token",
-            ));
+    match state.config.proxy_token() {
+        Some(expected) => {
+            let given = auth.proxy_token.as_deref().unwrap_or("");
+            if !constant_time_eq(given, expected) {
+                return Err(json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "反代密钥错误或未提供（X-Proxy-Token）",
+                ));
+            }
+            Ok(())
         }
+        None => Err(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务端未启用反代密钥（--proxy-token），拒绝所有转发",
+        )),
     }
-    Ok(())
+}
+
+/// 目标是否落在 --oc-deny-cidr 禁止的网段（用于把"自己的内网"排除在反代之外）
+async fn is_denied_target(state: &AppState, url: &str) -> bool {
+    let cidrs = state.config.deny_cidrs();
+    if cidrs.is_empty() {
+        return false;
+    }
+    let Some((host, port)) = host_port(url) else {
+        return false;
+    };
+    let ips: Vec<IpAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        let resolved = tokio::net::lookup_host((host.as_str(), port)).await;
+        match resolved {
+            Ok(addrs) => addrs.map(|a| a.ip()).collect(),
+            Err(_) => Vec::new(),
+        }
+    };
+    ips.iter().any(|ip| cidrs.iter().any(|c| c.contains(ip)))
 }
 
 /// 解析 /oc/<段> → 上游目标
@@ -248,6 +277,9 @@ async fn resolve_target(
     path_and_query: &str,
     auth: &RequestAuth,
 ) -> Result<Target, Response> {
+    // 门禁：这台反代的所有转发都要钥匙
+    check_proxy_token(state, auth)?;
+
     let Some((seg, tail_path, query)) = split_oc_path(path_and_query) else {
         // 非 /oc/ 前缀 → 默认上游（管理员配置）
         return match state.config.opencode_base() {
@@ -267,7 +299,6 @@ async fn resolve_target(
 
     // ① 地址式转发：段 = base64url(目标地址)。反代只做传输，凭据由客户端自带。
     if let Some(target) = decode_target_segment(&seg) {
-        check_proxy_token(state, auth)?;
         match state.config.target_policy() {
             TargetPolicy::Off => {
                 return Err(json_error(
@@ -289,6 +320,12 @@ async fn resolve_target(
                 "禁止转发到云元数据地址",
             ));
         }
+        if is_denied_target(state, &target).await {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                format!("目标在禁止网段内（--oc-deny-cidr）：{target}"),
+            ));
+        }
         tracing::debug!(%target, "地址式转发");
         return Ok(Target {
             base: target,
@@ -300,7 +337,6 @@ async fn resolve_target(
 
     // ② 静态上游：--upstream <name>，或 --opencode 对应的 default
     if let Some(base) = state.config.upstream_by_name(&seg) {
-        check_proxy_token(state, auth)?;
         return Ok(Target {
             base,
             path,
@@ -349,6 +385,12 @@ async fn resolve_target(
         return Err(json_error(
             StatusCode::FORBIDDEN,
             "禁止转发到云元数据地址",
+        ));
+    }
+    if is_denied_target(state, &row.backend_url).await {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            format!("目标在禁止网段内（--oc-deny-cidr）：{}", row.backend_url),
         ));
     }
     let inject = row

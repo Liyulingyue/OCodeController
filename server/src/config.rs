@@ -67,11 +67,20 @@ pub struct Config {
     #[arg(long, env = "OC_TARGET_POLICY", default_value = "any")]
     pub oc_target_policy: String,
 
-    /// 反代访问密钥（可选）：地址式 / 静态上游转发时，请求必须带 `X-Proxy-Token` 头且匹配。
-    /// 用途：反代一旦暴露到公网，地址式转发就等于"开放代理"，用此密钥限制使用者。
-    /// （用户自己的后端走别名式时用账户 JWT 验证，不需要此密钥。）
+    /// 反代密钥：这台反代的"门禁钥匙"。
+    /// 未配置（且未给 --proxy-token-file）时启动会**自动随机生成并打印**——默认即安全，
+    /// 而不是"不设防"。请求必须带 `X-Proxy-Token: <密钥>`，否则一律拒绝。
     #[arg(long, env = "PROXY_TOKEN")]
     pub proxy_token: Option<String>,
+
+    /// 反代密钥文件（Docker/K8s secret 友好）；优先级高于 --proxy-token
+    #[arg(long, env = "PROXY_TOKEN_FILE")]
+    pub proxy_token_file: Option<PathBuf>,
+
+    /// 禁止转发的网段（CIDR，逗号分隔）：公网部署时用来把"自己的内网"排除在外，
+    /// 避免反代被别人当成探内网的跳板。例：`--oc-deny-cidr 192.168.0.0/16,10.0.0.0/8`
+    #[arg(long = "oc-deny-cidr", value_name = "CIDR", value_delimiter = ',', env = "OC_DENY_CIDR")]
+    pub oc_deny_cidrs: Vec<String>,
 
     /// 上游 CA 证书（PEM）：信任自签 https 的 opencode。可重复传，也可用逗号分隔。
     #[arg(long = "upstream-ca", value_name = "PATH", value_delimiter = ',', env = "UPSTREAM_CAS")]
@@ -80,6 +89,44 @@ pub struct Config {
     /// 跳过上游 TLS 证书校验（仅限受控内网；与 --upstream-ca 二选一，安全性更差）
     #[arg(long, env = "INSECURE_UPSTREAM")]
     pub insecure_upstream: bool,
+}
+
+/// 一个 CIDR 网段（用于禁止转发某些网段）
+#[derive(Debug, Clone)]
+pub struct Cidr {
+    addr: std::net::IpAddr,
+    prefix: u8,
+}
+
+impl Cidr {
+    /// 解析 "192.168.0.0/16" / "fd00::/8"
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        let (ip, prefix) = s.split_once('/')?;
+        let addr: std::net::IpAddr = ip.trim().parse().ok()?;
+        let prefix: u8 = prefix.trim().parse().ok()?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        if prefix > max {
+            return None;
+        }
+        Some(Self { addr, prefix })
+    }
+
+    /// 目标 IP 是否落在该网段内
+    pub fn contains(&self, ip: &std::net::IpAddr) -> bool {
+        match (self.addr, *ip) {
+            (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => {
+                let mask = if self.prefix == 0 { 0u32 } else { u32::MAX << (32 - self.prefix) };
+                (u32::from(a) & mask) == (u32::from(b) & mask)
+            }
+            (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) => {
+                let mask = if self.prefix == 0 { 0u128 } else { u128::MAX << (128 - self.prefix) };
+                (u128::from(a) & mask) == (u128::from(b) & mask)
+            }
+            // IPv4 目标不落在 IPv6 网段（反之亦然）
+            _ => false,
+        }
+    }
 }
 
 /// 地址式转发的准入策略
@@ -151,9 +198,14 @@ impl Config {
         }
     }
 
-    /// 反代访问密钥（未配置 → 不做门禁）
+    /// 反代密钥（启动时已解析：文件 > 命令行 > 自动生成）
     pub fn proxy_token(&self) -> Option<&str> {
         self.proxy_token.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    /// 禁止转发的网段（CIDR）
+    pub fn deny_cidrs(&self) -> Vec<crate::config::Cidr> {
+        self.oc_deny_cidrs.iter().filter_map(|s| Cidr::parse(s)).collect()
     }
 
     /// 取某个具名上游的凭据（配置了才有）
@@ -170,5 +222,40 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cidr_matching() {
+        let c = Cidr::parse("192.168.0.0/16").unwrap();
+        assert!(c.contains(&"192.168.2.158".parse().unwrap()));
+        assert!(c.contains(&"192.168.255.1".parse().unwrap()));
+        assert!(!c.contains(&"10.0.0.5".parse().unwrap()));
+        assert!(!c.contains(&"8.8.8.8".parse().unwrap()));
+
+        let c2 = Cidr::parse("10.0.0.0/8").unwrap();
+        assert!(c2.contains(&"10.1.2.3".parse().unwrap()));
+        assert!(!c2.contains(&"192.168.0.1".parse().unwrap()));
+
+        // /32 精确匹配、/0 匹配全部
+        let c3 = Cidr::parse("192.168.2.158/32").unwrap();
+        assert!(c3.contains(&"192.168.2.158".parse().unwrap()));
+        assert!(!c3.contains(&"192.168.2.159".parse().unwrap()));
+        let c4 = Cidr::parse("0.0.0.0/0").unwrap();
+        assert!(c4.contains(&"8.8.8.8".parse().unwrap()));
+
+        // IPv6
+        let c5 = Cidr::parse("fd00::/8").unwrap();
+        assert!(c5.contains(&"fd00::1".parse().unwrap()));
+        assert!(!c5.contains(&"2001:4860::1".parse().unwrap()));
+
+        // 非法输入
+        assert!(Cidr::parse("192.168.0.0").is_none());
+        assert!(Cidr::parse("192.168.0.0/33").is_none());
+        assert!(Cidr::parse("not-an-ip/8").is_none());
     }
 }

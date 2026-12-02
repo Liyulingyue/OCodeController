@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("rustls 加密提供者已安装过，继续");
     }
 
-    let config = Config::parse();
+    let mut config = Config::parse();
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -47,6 +47,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|_| "info".into()),
         )
         .init();
+
+    // 反代密钥：文件 > 命令行 > 自动随机生成（默认即安全，而非"不配就不设防"）
+    // （必须在日志初始化之后，否则这提示打不出来）
+    let token = match (&config.proxy_token_file, &config.proxy_token) {
+        (Some(path), _) => match std::fs::read_to_string(path) {
+            Ok(t) => Some(t.trim().to_string()),
+            Err(e) => {
+                tracing::error!(path = %path.display(), error = %e, "读取反代密钥文件失败");
+                None
+            }
+        },
+        (None, Some(t)) => Some(t.trim().to_string()),
+        (None, None) => {
+            let t = format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            );
+            tracing::warn!(
+                "
+================ 反代密钥（自动生成） ================
+  {t}
+  请复制到 PWA「我的 → 反代密钥」；
+  也可用 --proxy-token / --proxy-token-file 固定此值。
+======================================================"
+            );
+            Some(t)
+        }
+    };
+    if let Some(t) = &token {
+        if t.len() < 16 {
+            tracing::warn!("反代密钥只有 {} 字符，建议至少 16 位", t.len());
+        }
+    }
+    config.proxy_token = token;
 
     let db = Db::open(&config.db)?;
 
