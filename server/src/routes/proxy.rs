@@ -425,6 +425,21 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     )
 }
 
+/// 浏览器专有首部：描述的是「浏览器 → 反代」这一跳。
+/// 反代对上游来说是另一个客户端，原样透传会让上游误判为跨站请求
+/// （opencode v2 的 request-site 中间件见到 Sec-Fetch-Site + 外部 Origin 会回 403）。
+fn is_browser_only(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "origin"
+            | "referer"
+            | "sec-fetch-site"
+            | "sec-fetch-mode"
+            | "sec-fetch-dest"
+            | "sec-fetch-user"
+    )
+}
+
 pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response {
     let method = req.method().clone();
     let path_and_query = req
@@ -444,7 +459,7 @@ pub async fn proxy_to_opencode(state: crate::AppState, req: Request) -> Response
 
     let mut builder = state.client.request(method, &url);
     for (name, value) in parts.headers.iter() {
-        if is_hop_by_hop(name) {
+        if is_hop_by_hop(name) || is_browser_only(name) {
             continue;
         }
         // 别名式：客户端带的是账户令牌，不能泄露给上游
