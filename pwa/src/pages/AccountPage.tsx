@@ -16,6 +16,7 @@ import {
 import { THEME_NAMES } from '../theme/themes';
 import { previewSync, pullSync as doPull, pushSync as doPush, type SyncPreview } from '../api/sync';
 import SegmentedControl from '../components/SegmentedControl';
+import { useMediaQuery } from '../components/useMediaQuery';
 
 type Panel = 'login' | 'register';
 
@@ -26,12 +27,6 @@ const THEME_SWATCH: Record<string, string> = {
   日落橙: '#FF8C00',
   薰衣草: '#9B59B6',
 };
-
-const DARK_OPTIONS: Array<{ value: DarkMode; label: string }> = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' },
-];
 
 const LOAD_OPTIONS: Array<{ value: HistoryLoadMode; label: string; hint: string }> = [
   { value: 'all', label: '全部', hint: '一次拉取完整历史' },
@@ -86,6 +81,11 @@ function ToggleRow({
   );
 }
 
+const DARK_OPTIONS: Array<{ value: 'light' | 'dark'; label: string }> = [
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+];
+
 const PROXY_OPTIONS: Array<{ value: ProxyMode; label: string; hint: string }> = [
   { value: 'off', label: '关闭', hint: '永不经过服务器，直接连后端' },
   { value: 'auto', label: '自动', hint: '仅 https 页面访问 http 后端时经服务器转发（混合内容会被浏览器拦）' },
@@ -108,6 +108,8 @@ function PlanBadge({ plan }: { plan: string }) {
 }
 
 export default function AccountPage() {
+  // 系统深浅（用于「跟随系统」时高亮对应档位，系统切换时实时更新）
+  const isSystemDark = useMediaQuery('(prefers-color-scheme: dark)');
   const {
     token, user, serverUrl, proxyToken, expired, login, register, refreshMe, redeem, logout,
     setServerUrl, setProxyToken, clearExpired,
@@ -494,7 +496,10 @@ export default function AccountPage() {
         </p>
       )}
 
-      <Section title="颜色主题">
+      <Section title="主题色">
+        <p className="mb-2 text-[11px] text-muted">
+          强调色：按钮、链接、状态点都用它。
+        </p>
         <div className="flex flex-wrap gap-2.5">
           {THEME_NAMES.map((name) => (
             <button
@@ -511,12 +516,26 @@ export default function AccountPage() {
         </div>
       </Section>
 
-      <Section title="颜色深浅">
-        <SegmentedControl
-          options={DARK_OPTIONS}
-          value={settings.darkMode}
-          onChange={settings.setDarkMode}
-        />
+      <Section title="深浅色">
+        <div className="flex items-center gap-3">
+          <div className="flex-1">
+            <SegmentedControl
+              options={DARK_OPTIONS}
+              value={settings.darkMode === 'system' ? (isSystemDark ? 'dark' : 'light') : settings.darkMode}
+              onChange={(v) => settings.setDarkMode(v as DarkMode)}
+            />
+          </div>
+          {settings.darkMode === 'system' ? (
+            <span className="shrink-0 text-[11px] text-muted">跟随系统</span>
+          ) : (
+            <button
+              onClick={() => settings.setDarkMode('system')}
+              className="shrink-0 text-[11px] text-accent"
+            >
+              跟随系统
+            </button>
+          )}
+        </div>
       </Section>
 
       <Section title="聊天展示模式">

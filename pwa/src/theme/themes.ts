@@ -1,6 +1,9 @@
-// 主题系统：5 主题 × 深浅色 → CSS 变量
-// 对齐 legacy 的配色（极光绿/樱花粉/天空蓝/日落橙/薰衣草），但用 data 属性 + CSS 变量驱动，
-// 组件内统一通过 Tailwind 语义类（bg-surface、text-primary 等）消费。
+// 主题系统：深浅色（浅 / 深）× 主题强调色 → CSS 变量
+// - 浅色：中性灰阶浅色（白底）
+// - 深色：中性灰阶深色（近黑底）
+// 主题强调色（按钮/链接/状态点）在两种深浅下都生效。
+//
+// 组件内统一通过 Tailwind 语义类（bg-surface、text-primary 等）消费，不写死颜色。
 
 export const THEME_NAMES = ['极光绿', '樱花粉', '天空蓝', '日落橙', '薰衣草'] as const;
 export type ThemeName = (typeof THEME_NAMES)[number];
@@ -21,72 +24,46 @@ export interface Palette {
   codeBg: string;      // 行内代码/代码块背景
 }
 
-const palettes: Record<`${ThemeName}-${'light' | 'dark'}`, Palette> = {
-  '极光绿-light': {
-    accent: '#07C160', bgPrimary: '#F5F5F5', bgSecondary: '#EDEDED', surface: '#FFFFFF',
-    textPrimary: '#333333', textSecondary: '#888888', textMuted: '#BBBBBB',
-    border: '#E0E0E0', borderLight: '#F0F0F0', chatUserBg: '#95EC69',
-    statusWorking: '#2196F3', statusUnread: '#FF3B30', codeBg: '#F0F0F0',
-  },
-  '极光绿-dark': {
-    accent: '#4ADE80', bgPrimary: '#0F1F15', bgSecondary: '#162B20', surface: '#1E3A2A',
-    textPrimary: '#E8F5EC', textSecondary: '#A8D5B8', textMuted: '#5AAD7E',
-    border: '#2A4A35', borderLight: '#1E3525', chatUserBg: '#2A5A3A',
-    statusWorking: '#60A5FA', statusUnread: '#F87171', codeBg: '#16281D',
-  },
-  '樱花粉-light': {
-    accent: '#FF69B4', bgPrimary: '#FFF0F5', bgSecondary: '#FFE4EC', surface: '#FFFFFF',
-    textPrimary: '#333333', textSecondary: '#888888', textMuted: '#BBBBBB',
-    border: '#E8C8D8', borderLight: '#F5E0EB', chatUserBg: '#FFB6C1',
-    statusWorking: '#2196F3', statusUnread: '#FF69B4', codeBg: '#F9E8EF',
-  },
-  '樱花粉-dark': {
-    accent: '#FF69B4', bgPrimary: '#1F1018', bgSecondary: '#2B1520', surface: '#3A1E2A',
-    textPrimary: '#F5E8EE', textSecondary: '#D8A8C0', textMuted: '#A86888',
-    border: '#4A2535', borderLight: '#351825', chatUserBg: '#4A2535',
-    statusWorking: '#60A5FA', statusUnread: '#F87171', codeBg: '#331B26',
-  },
-  '天空蓝-light': {
-    accent: '#1E90FF', bgPrimary: '#F0F8FF', bgSecondary: '#E6F3FF', surface: '#FFFFFF',
-    textPrimary: '#333333', textSecondary: '#888888', textMuted: '#BBBBBB',
-    border: '#CCE4FF', borderLight: '#E0EDFF', chatUserBg: '#87CEEB',
-    statusWorking: '#2196F3', statusUnread: '#FF6B6B', codeBg: '#E8F1FB',
-  },
-  '天空蓝-dark': {
-    accent: '#60A5FA', bgPrimary: '#0F1825', bgSecondary: '#152035', surface: '#1E2A40',
-    textPrimary: '#E8F0FA', textSecondary: '#A8C4E8', textMuted: '#5A94C8',
-    border: '#2A3850', borderLight: '#1E2835', chatUserBg: '#2A3850',
-    statusWorking: '#93C5FD', statusUnread: '#F87171', codeBg: '#19233A',
-  },
-  '日落橙-light': {
-    accent: '#FF8C00', bgPrimary: '#FFF8F0', bgSecondary: '#FFF0E0', surface: '#FFFFFF',
-    textPrimary: '#333333', textSecondary: '#888888', textMuted: '#BBBBBB',
-    border: '#FFE0B0', borderLight: '#FFF0D0', chatUserBg: '#FFDAB9',
-    statusWorking: '#2196F3', statusUnread: '#FF6B6B', codeBg: '#FBF0E2',
-  },
-  '日落橙-dark': {
-    accent: '#FFB347', bgPrimary: '#1F1510', bgSecondary: '#2B1E15', surface: '#3A2A1E',
-    textPrimary: '#FAF0E8', textSecondary: '#E8C8A8', textMuted: '#C89060',
-    border: '#4A3525', borderLight: '#352015', chatUserBg: '#4A3525',
-    statusWorking: '#60A5FA', statusUnread: '#F87171', codeBg: '#33241A',
-  },
-  '薰衣草-light': {
-    accent: '#9B59B6', bgPrimary: '#F8F4FF', bgSecondary: '#EDE4F7', surface: '#FFFFFF',
-    textPrimary: '#333333', textSecondary: '#888888', textMuted: '#BBBBBB',
-    border: '#D8C4E8', borderLight: '#E8DCF4', chatUserBg: '#C9A0DC',
-    statusWorking: '#2196F3', statusUnread: '#FF6B6B', codeBg: '#F1EAF8',
-  },
-  '薰衣草-dark': {
-    accent: '#C084FC', bgPrimary: '#1A1520', bgSecondary: '#251B2B', surface: '#30253A',
-    textPrimary: '#F0E8F8', textSecondary: '#C8A8E0', textMuted: '#9068B8',
-    border: '#3E2E4A', borderLight: '#2B1E35', chatUserBg: '#3E2E4A',
-    statusWorking: '#60A5FA', statusUnread: '#F87171', codeBg: '#2B2133',
-  },
+/** 每个主题的强调色：浅色背景用深一档的，深色背景用亮一档的 */
+const ACCENTS: Record<ThemeName, { light: string; dark: string }> = {
+  极光绿: { light: '#07C160', dark: '#4ADE80' },
+  樱花粉: { light: '#FF69B4', dark: '#FF8AC4' },
+  天空蓝: { light: '#1E90FF', dark: '#60A5FA' },
+  日落橙: { light: '#FF8C00', dark: '#FFB347' },
+  薰衣草: { light: '#9B59B6', dark: '#C084FC' },
 };
 
+/** 白色（中性浅色，不带色相） */
+const WHITE: Omit<Palette, 'accent'> = {
+  bgPrimary: '#F5F5F5', bgSecondary: '#EBEBEB', surface: '#FFFFFF',
+  textPrimary: '#1F1F1F', textSecondary: '#6B6B6B', textMuted: '#A3A3A3',
+  border: '#E3E3E3', borderLight: '#EFEFEF', chatUserBg: '#95EC69',
+  statusWorking: '#2196F3', statusUnread: '#FF3B30', codeBg: '#F2F2F2',
+};
+
+/** 黑色（中性深色，近黑，不带色相） */
+const BLACK: Omit<Palette, 'accent'> = {
+  bgPrimary: '#0E0E0E', bgSecondary: '#161616', surface: '#1C1C1C',
+  textPrimary: '#EDEDED', textSecondary: '#9E9E9E', textMuted: '#6A6A6A',
+  border: '#2A2A2A', borderLight: '#202020', chatUserBg: '#2A2A2A',
+  statusWorking: '#60A5FA', statusUnread: '#F87171', codeBg: '#171717',
+};
+
+function themeName(theme: string): ThemeName {
+  return (THEME_NAMES as readonly string[]).includes(theme)
+    ? (theme as ThemeName)
+    : '极光绿';
+}
+
+/**
+ * 取配色。
+ * @param theme 主题强调色
+ * @param dark  是否深色
+ */
 export function paletteOf(theme: string, dark: boolean): Palette {
-  return palettes[`${theme}-${dark ? 'dark' : 'light'}` as keyof typeof palettes]
-    ?? palettes['极光绿-light'];
+  const name = themeName(theme);
+  const base = dark ? BLACK : WHITE;
+  return { ...base, accent: dark ? ACCENTS[name].dark : ACCENTS[name].light };
 }
 
 const CSS_VAR_MAP: Array<[keyof Palette, string]> = [

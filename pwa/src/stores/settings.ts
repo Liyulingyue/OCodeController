@@ -15,6 +15,7 @@ export type PullStrategy = 'merge' | 'overwrite';
 
 interface SettingsState {
   theme: string;
+  /** 深浅色：system=跟随系统（默认）；light/dark=用户显式选择 */
   darkMode: DarkMode;
   enableMarkdown: boolean;
   immersive: boolean;          // 沉浸模式：隐藏消息头部的用户名/时间/模型
@@ -58,9 +59,10 @@ function systemPrefersDark(): boolean {
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
-/** 当前是否应呈现深色（供 effect 调用） */
+/** 当前是否应呈现深色：system 跟随系统，否则用用户显式选择 */
 export function resolveDark(mode: DarkMode): boolean {
-  return mode === 'system' ? systemPrefersDark() : mode === 'dark';
+  if (mode === 'system') return systemPrefersDark();
+  return mode === 'dark';
 }
 
 export const useSettings = create<SettingsState>()(
@@ -110,7 +112,7 @@ export function applyTheme(): void {
   applyThemeToDocument(theme, resolveDark(darkMode));
 }
 
-// 跟随系统深色：系统切换时实时生效
+// 跟随系统深色：仅在「跟随系统」模式下实时生效
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (useSettings.getState().darkMode === 'system') applyTheme();
 });
