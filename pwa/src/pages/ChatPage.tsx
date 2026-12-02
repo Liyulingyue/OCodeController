@@ -505,6 +505,8 @@ export default function ChatPage() {
     useSessions.getState().update(id, { hasDraft: false });
     setSending(true);
     useSessions.getState().setWorking(id, true);
+    // 用户发言 → 更新列表排序键（lastUserMessageAt）
+    useSessions.getState().markUserMessage(id);
     requestAnimationFrame(() => scrollToBottom(true));
 
     const controller = new AbortController();
