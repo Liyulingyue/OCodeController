@@ -253,6 +253,7 @@ export default function AccountPage() {
 
       {/* 后端服务器：账户 API 与 opencode 反代是同一个地址 */}
       <Section title="反代服务 / 后端 URL">
+        <p className="mb-1.5 text-xs text-secondary">后端服务器地址</p>
         <div className="flex gap-2">
           <input
             value={serverDraft}
@@ -274,7 +275,11 @@ export default function AccountPage() {
           改地址会清除登录态。
         </p>
 
-        <div className="mt-3">
+        <div className="mt-4">
+          <p className="mb-1.5 text-xs text-secondary">
+            反代密钥
+            <span className="ml-1 text-[10px] font-normal text-muted">（可选，服务端配了才填）</span>
+          </p>
           <input
             value={proxyToken}
             onChange={(e) => setProxyToken(e.target.value)}
