@@ -307,7 +307,11 @@ async fn resolve_target(
             TargetPolicy::Private if !is_private_target(&target).await => {
                 return Err(json_error(
                     StatusCode::FORBIDDEN,
-                    format!("目标不是内网地址，已拒绝（OC_TARGET_POLICY=private）：{target}"),
+                    format!(
+                        "目标不在允许网段内，已拒绝（OC_TARGET_POLICY=private）：{target}。\
+                         若要转发到公网地址，把该策略改为 any；\
+                         若是内网 opencode，请填它的内网地址。"
+                    ),
                 ))
             }
             _ => {}
@@ -388,7 +392,10 @@ async fn resolve_target(
     if is_denied_target(state, &row.backend_url).await {
         return Err(json_error(
             StatusCode::FORBIDDEN,
-            format!("目标在禁止网段内（--oc-deny-cidr）：{}", row.backend_url),
+            format!(
+                "目标在禁止网段内（--oc-deny-cidr）：{}。",
+                row.backend_url
+            ),
         ));
     }
     let inject = row

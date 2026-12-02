@@ -179,16 +179,53 @@ export async function detectProtocol(backend: BackendRef): Promise<ProtocolVersi
       return v1.status === 404 ? 'v2' : 'v1'; // 404 说明不是 v1 服务，按最新协议尝试
     } catch (e) {
       timedOut = timedOut || isTimeout(e);
-      throw new Error(
-        timedOut
-          ? `连接超时（${PROBE_TIMEOUT_MS / 1000} 秒无响应）：后端可能太慢、被墙，或经 CDN/隧道绕行太远`
-            + '（改走「我的 → 后端服务器」的反代通常更快）'
-          : '无法连接后端（网络不通、CORS 拦截或地址错误。'
-            + '若为新版 opencode serve 且 PWA 部署在其它源，需以 --cors <PWA源> 启动）',
-      );
+      if (timedOut) {
+        throw new Error(
+          `连接超时（${PROBE_TIMEOUT_MS / 1000} 秒无响应）：后端可能太慢、被墙，或经 CDN/隧道绕行太远`
+            + '（改走「我的 → 后端服务器」的反代通常更快）',
+        );
+      }
+      // 探测失败原因不可见（fetch 抛的是无信息的 TypeError）→ 自己诊断
+      throw new Error(await diagnoseUnreachable(backend));
     }
   } finally {
     // noop
+  }
+}
+
+/**
+ * 诊断"连不上"的原因。fetch 抛出的 TypeError 不带任何信息，这里用一次
+ * no-cors 探测区分：能拿到响应（哪怕是 opaque）= 服务器可达、问题在 CORS；
+ * 仍抛错 = 网络不可达或被混合内容拦截。
+ */
+async function diagnoseUnreachable(backend: BackendRef): Promise<string> {
+  const raw = backend.url.trim();
+  try {
+    const u = new URL(raw);
+    // 混合内容：https 页面 → http 接口，浏览器直接拦（no-cors 也会被拦）
+    if (window.location.protocol === 'https:' && u.protocol === 'http:') {
+      return '混合内容：https 页面无法访问 http 接口（浏览器直接拦截）。'
+        + '请改用 https 地址，或在「我的 → 后端服务器」填服务器地址后经它转发。';
+    }
+    // 同源或已放行 → 直接重试一次带凭据的请求，多半能拿到 401/200
+    if (u.origin === window.location.origin) {
+      return '无法连接后端（同一源也连不上）：请检查地址、端口与后端是否在运行。';
+    }
+    try {
+      // no-cors 不会触发预检：能到达服务器就返回 opaque 响应
+      await fetch(`${u.origin}/api/info`, {
+        mode: 'no-cors',
+        signal: AbortSignal.timeout(6000),
+      });
+      return 'CORS 拦截：后端可达，但不允许当前来源访问。'
+        + 'opencode 默认只放行 localhost/127.0.0.1；'
+        + '请在「我的 → 后端服务器」填服务器地址，让请求经它转发（反代会回显来源）。';
+    } catch {
+      return '网络不可达：请检查后端地址、端口与防火墙；'
+        + '若地址是 https 而当前页面是 http，也可能是证书不受信任。';
+    }
+  } catch {
+    return '地址格式错误：请填写完整的 http(s) 地址。';
   }
 }
 
