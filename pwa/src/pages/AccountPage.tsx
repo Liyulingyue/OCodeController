@@ -14,20 +14,12 @@ import {
   type PullStrategy,
   type SyncMode,
 } from '../stores/settings';
-import { THEME_NAMES } from '../theme/themes';
+import { ACCENT_PRESETS } from '../theme/themes';
 import { previewSync, pullSync as doPull, pushSync as doPush, type SyncPreview } from '../api/sync';
 import SegmentedControl from '../components/SegmentedControl';
 import { useMediaQuery } from '../components/useMediaQuery';
 
 type Panel = 'login' | 'register';
-
-const THEME_SWATCH: Record<string, string> = {
-  极光绿: '#07C160',
-  樱花粉: '#FF69B4',
-  天空蓝: '#1E90FF',
-  日落橙: '#FF8C00',
-  薰衣草: '#9B59B6',
-};
 
 const LOAD_OPTIONS: Array<{ value: HistoryLoadMode; label: string; hint: string }> = [
   { value: 'all', label: '全部', hint: '一次拉取完整历史' },
@@ -101,6 +93,18 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       <div className="max-w-xl">{children}</div>
     </section>
   );
+}
+
+/** 颜色是否相同（忽略大小写与 # 前缀） */
+function isSameColor(a: string, b: string): boolean {
+  return a.trim().replace(/^#/, '').toLowerCase() === b.trim().replace(/^#/, '').toLowerCase();
+}
+
+/** 归一成 #rrggbb（<input type="color"> 需要） */
+function normalizeHex(color: string): string {
+  let h = color.trim().replace(/^#/, '');
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  return /^[0-9a-fA-F]{6}$/.test(h) ? `#${h}` : '#111111';
 }
 
 function PlanBadge({ plan }: { plan: string }) {
@@ -513,24 +517,43 @@ export default function AccountPage() {
         </p>
       )}
 
-      <Section title="主题色">
+      <Section title="强调色">
         <p className="mb-2 text-[11px] text-muted">
-          强调色：按钮、链接、状态点都用它。
+          按钮、链接、状态点都用它。深色下会自动提亮、浅色下自动压暗，保证可读。
         </p>
-        <div className="flex flex-wrap gap-2.5">
-          {THEME_NAMES.map((name) => (
-            <button
-              key={name}
-              onClick={() => settings.setTheme(name)}
-              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs ${
-                settings.theme === name ? 'border-accent text-accent' : 'border-line text-secondary'
-              }`}
-            >
-              <span className="h-3 w-3 rounded-full" style={{ backgroundColor: THEME_SWATCH[name] }} />
-              {name}
-            </button>
-          ))}
+        {/* 调色板 */}
+        <div className="flex flex-wrap gap-2">
+          {ACCENT_PRESETS.map((p) => {
+            const active = isSameColor(settings.accent, p.color);
+            return (
+              <button
+                key={p.color}
+                onClick={() => settings.setAccent(p.color)}
+                title={p.name}
+                aria-label={p.name}
+                aria-pressed={active}
+                className={`h-7 w-7 rounded-full border-2 transition-transform ${
+                  active ? 'border-accent scale-110' : 'border-line hover:scale-105'
+                }`}
+                style={{ backgroundColor: p.color }}
+              />
+            );
+          })}
+          {/* 自由选色 */}
+          <label className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-2 border-dashed border-line text-[13px] text-secondary hover:border-accent hover:text-accent">
+            +
+            <input
+              type="color"
+              value={normalizeHex(settings.accent)}
+              onChange={(e) => settings.setAccent(e.target.value)}
+              className="absolute inset-0 cursor-pointer opacity-0"
+              aria-label="自定义颜色"
+            />
+          </label>
         </div>
+        <p className="mt-2 text-[11px] text-muted">
+          当前：<span className="text-secondary">{settings.accent}</span>
+        </p>
       </Section>
 
       <Section title="深浅色">

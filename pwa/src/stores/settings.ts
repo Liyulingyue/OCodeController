@@ -1,7 +1,7 @@
 // 全局设置 store（persist 到 localStorage）
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { applyThemeToDocument } from '../theme/themes';
+import { applyThemeToDocument, DEFAULT_ACCENT, LEGACY_THEME_COLORS } from '../theme/themes';
 import type { ProxyMode } from '../api/types';
 
 export type DarkMode = 'system' | 'light' | 'dark';
@@ -14,7 +14,8 @@ export type SyncMode = 'off' | 'manual' | 'auto';
 export type PullStrategy = 'merge' | 'overwrite';
 
 interface SettingsState {
-  theme: string;
+  /** 强调色（hex）：按钮/链接/状态点 */
+  accent: string;
   /** 深浅色：system=跟随系统（默认）；light/dark=用户显式选择 */
   darkMode: DarkMode;
   enableMarkdown: boolean;
@@ -39,7 +40,7 @@ interface SettingsState {
   syncCredentials: boolean;
   /** 拉取策略 */
   pullStrategy: PullStrategy;
-  setTheme: (theme: string) => void;
+  setAccent: (accent: string) => void;
   setDarkMode: (mode: DarkMode) => void;
   setEnableMarkdown: (v: boolean) => void;
   setImmersive: (v: boolean) => void;
@@ -76,8 +77,8 @@ export function resolveDark(mode: DarkMode): boolean {
 export const useSettings = create<SettingsState>()(
   persist(
     (set, get) => ({
-      theme: '极光绿',
-      darkMode: 'system',
+      accent: DEFAULT_ACCENT,
+      darkMode: 'light',
       enableMarkdown: true,
       immersive: true,
       historyLoadMode: 'all',
@@ -91,7 +92,7 @@ export const useSettings = create<SettingsState>()(
       syncCredentials: true,
       pullStrategy: 'merge',
 
-      setTheme: (theme) => { set({ theme }); applyTheme(); },
+      setAccent: (accent) => { set({ accent }); applyTheme(); },
       setDarkMode: (darkMode) => { set({ darkMode }); applyTheme(); },
       setEnableMarkdown: (enableMarkdown) => set({ enableMarkdown }),
       setImmersive: (immersive) => set({ immersive }),
@@ -110,14 +111,27 @@ export const useSettings = create<SettingsState>()(
       setSyncCredentials: (syncCredentials) => set({ syncCredentials }),
       setPullStrategy: (pullStrategy) => set({ pullStrategy }),
     }),
-    { name: 'ocode-settings' },
+    {
+      name: 'ocode-settings',
+      version: 2,
+      // 旧版用 theme: '极光绿' 等固定主题名 → 映射为强调色 hex
+      migrate: (state: unknown, fromVersion: number) => {
+        if (fromVersion >= 2) return state as SettingsState;
+        const old = (state ?? {}) as Partial<SettingsState> & { theme?: string };
+        const { theme, ...rest } = old;
+        return {
+          ...rest,
+          accent: LEGACY_THEME_COLORS[theme ?? ''] ?? DEFAULT_ACCENT,
+        } as SettingsState;
+      },
+    },
   ),
 );
 
-/** 把当前主题写入 CSS 变量（切主题/切深浅/系统深色变化时调用） */
+/** 把当前主题写入 CSS 变量（切强调色/切深浅/系统深色变化时调用） */
 export function applyTheme(): void {
-  const { theme, darkMode } = useSettings.getState();
-  applyThemeToDocument(theme, resolveDark(darkMode));
+  const { accent, darkMode } = useSettings.getState();
+  applyThemeToDocument(resolveDark(darkMode), accent);
 }
 
 // 跟随系统深色：仅在「跟随系统」模式下实时生效
