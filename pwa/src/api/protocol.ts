@@ -21,6 +21,12 @@ export interface MessagePage {
   cursor: { previous?: string; next?: string };
   /** 加载"更早历史"应使用的 cursor（已按协议差异归一化，页面直接用即可） */
   olderCursor: string;
+  /**
+   * 服务端返回的**原始条数**（含被过滤掉的非消息条目，如 v2 的 idle）。
+   * 判断「这一页是否拉满、还有没有更早的」必须用它：过滤后的条数会偏小，
+   * 用 messages.length 判断会在刚好到底时误判成还有更多。
+   */
+  rawCount?: number;
 }
 
 /**
