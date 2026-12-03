@@ -2,7 +2,7 @@
 //
 // 设计要点：
 // - **同进程**：axum 服务与窗口跑在同一个进程里，不 spawn 子进程
-// - **绑定可切**：默认只监听回环（127.0.0.1:16801）；可在「我的」页切成 0.0.0.0，
+// - **绑定可切**：默认只监听回环（127.0.0.1:随机端口）；可在「我的」页切成 0.0.0.0，
 //   让局域网内的手机 / 其他电脑用这个 exe 提供的 PWA + 反代
 // - **窗口加载本机服务**：webview 打开 http://127.0.0.1:<port>，与 API 同源
 //   → 浏览器那套限制（混合内容 / CORS / PNA / 证书信任）全部不适用
@@ -50,7 +50,8 @@ impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
             bind: "loopback".to_string(),
-            port: 16801,
+            // 0 = 随机端口（每次启动都变；只在本机用时不需要固定）
+            port: 0,
             proxy_token: random_token(),
             allow_register: true,
         }
@@ -152,22 +153,19 @@ fn lan_ips() -> Vec<Ipv4Addr> {
 
 fn listen_addr(cfg: &DesktopConfig) -> SocketAddr {
     let ip = if cfg.bind == "lan" { "0.0.0.0" } else { "127.0.0.1" };
-    format!("{ip}:{}", cfg.port)
+    // 0 = 随机端口；局域网模式下必须固定端口，否则别人找不到你
+    let port = if cfg.port == 0 && cfg.bind == "lan" {
+        LAN_DEFAULT_PORT
+    } else {
+        cfg.port
+    };
+    format!("{ip}:{port}")
         .parse()
         .expect("监听地址合法")
 }
 
-/// 允许的跨域来源：只放行本机的回环地址与局域网地址
-fn cors_origins(port: u16, lan: &[Ipv4Addr]) -> String {
-    let mut list = vec![
-        format!("http://127.0.0.1:{port}"),
-        format!("http://localhost:{port}"),
-    ];
-    for ip in lan {
-        list.push(format!("http://{ip}:{port}"));
-    }
-    list.join(",")
-}
+/// 局域网模式下的默认端口（配置里填 0 时兜底）
+const LAN_DEFAULT_PORT: u16 = 16801;
 
 // ---------------------------------------------------------------- 控制通道
 
@@ -288,7 +286,7 @@ async fn serve_loop(
     let mut last_url = String::new();
 
     loop {
-        let cfg = rx.borrow().clone();
+        let mut cfg = rx.borrow().clone();
         let want = listen_addr(&cfg);
 
         let listener = match TcpListener::bind(want).await {
@@ -298,7 +296,7 @@ async fn serve_loop(
                 let fallback = last_good.clone();
                 match TcpListener::bind(listen_addr(&fallback)).await {
                     Ok(l) => {
-                        last_good = fallback;
+                        cfg = fallback;
                         l
                     }
                     Err(e2) => {
@@ -312,8 +310,15 @@ async fn serve_loop(
 
         let local = listener.local_addr()?;
         let port = local.port();
-        let lan = lan_ips();
-        let lan_urls: Vec<String> = lan.iter().map(|ip| format!("http://{ip}:{port}")).collect();
+        // 只有监听 0.0.0.0 时局域网地址才真的可达，否则不展示（免得误导）
+        let lan_urls: Vec<String> = if cfg.bind == "lan" {
+            lan_ips()
+                .iter()
+                .map(|ip| format!("http://{ip}:{port}"))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let info = DesktopInfo {
             bind: cfg.bind.clone(),
             port,
@@ -329,7 +334,6 @@ async fn serve_loop(
             frontend.clone(),
         );
         config.listen = local;
-        config.cors_origins = cors_origins(port, &lan);
         config.proxy_token = Some(cfg.proxy_token.clone());
         config.allow_register = cfg.allow_register;
 
