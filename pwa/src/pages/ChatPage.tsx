@@ -356,16 +356,27 @@ export default function ChatPage() {
         // 否则会发出 /api/session//message 这类空 id 请求
         const rid = meta.remoteSessionId || (creatingRef.current ? await creatingRef.current : '');
         if (!rid) throw new Error('远程会话不可用');
+        // v2 的 cursor 恒返回（哪怕已到末尾），所以用「本页是否拉满」判断还有没有更早的
         if (useSettings.getState().historyLoadMode === 'latest') {
-          const page = await opencodeApi.getMessages(backend, directory, rid, { limit: 20, order: 'desc' });
+          const LIMIT = 20;
+          const page = await opencodeApi.getMessages(backend, directory, rid, { limit: LIMIT, order: 'desc' });
           // getMessages 契约：已按时间升序返回
           setMessages(page.messages.map(toDisplay));
           // olderCursor 已按协议差异归一化（v1=previous / v2=next）
-          setHistoryCursor(page.olderCursor);
-          historyCursorRef.current = page.olderCursor;
+          const count = page.rawCount ?? page.messages.length;
+          const cursor = count >= LIMIT ? page.olderCursor : '';
+          setHistoryCursor(cursor);
+          historyCursorRef.current = cursor;
         } else {
-          const page = await opencodeApi.getMessages(backend, directory, rid);
+          const LIMIT = 200; // v2 上限
+          const page = await opencodeApi.getMessages(backend, directory, rid, { limit: LIMIT });
           setMessages(page.messages.map(toDisplay));
+          // 也要记下 cursor：服务端默认只给一页（v2 默认 limit=50），
+          // 不记的话顶部哨兵拿不到游标 → 永远翻不了更早的消息
+          const count = page.rawCount ?? page.messages.length;
+          const cursor = count >= LIMIT ? page.olderCursor : '';
+          setHistoryCursor(cursor);
+          historyCursorRef.current = cursor;
         }
       } catch {
         // 网络失败：保留缓存内容（离线回显）
@@ -425,6 +436,13 @@ export default function ChatPage() {
       requestAnimationFrame(() => {
         if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
       });
+      // 一页还没撑满视口 → 继续翻（延后一点，等 loadingOlder 复位）
+      const el2 = scrollRef.current;
+      if (el2 && el2.scrollHeight <= el2.clientHeight + 80) {
+        setTimeout(() => {
+          void loadOlder();
+        }, 0);
+      }
     } catch (e) {
       console.warn('[chat] 加载更早消息失败:', e);
     } finally {
@@ -675,6 +693,10 @@ export default function ChatPage() {
           const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
           nearBottomRef.current = atBottom;
           setShowScrollDown(!atBottom);
+          // 滚到接近顶部 → 加载更早的消息。
+          // 不只依赖 IntersectionObserver（个别环境不派发交叉观察事件），
+          // 滚动兜底更稳：哨兵可见但事件没来时也能翻页。
+          if (el.scrollTop < 240) void loadOlder();
         }}
       >
         <div ref={topSentinelRef} className="flex h-8 items-center justify-center text-[11px] text-muted">

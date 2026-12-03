@@ -341,6 +341,7 @@ export const clientV2: ProtocolClient = {
     const ascending = opts.order === 'asc' ? messages : [...messages].reverse();
     return {
       messages: ascending,
+      rawCount: (page.data ?? []).length,
       cursor,
       // v2：direction 相对 order 定义，order=desc 时 next 才指向更旧
       olderCursor: cursor.next ?? '',
