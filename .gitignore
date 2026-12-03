@@ -52,3 +52,7 @@ build-profile.json5.local
 
 # 本机部署覆盖（不进版本库）：密钥/开关等主机相关配置
 docker-compose.override.yml
+
+# 桌面版运行时状态（便携模式：exe 同级 data/，含 desktop.json 与本地库）
+desktop/data/
+desktop.json

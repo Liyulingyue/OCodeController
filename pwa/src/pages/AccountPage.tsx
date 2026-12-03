@@ -19,6 +19,7 @@ import { previewSync, pullSync as doPull, pushSync as doPush, type SyncPreview }
 import { accountApi } from '../api/accountClient';
 import SegmentedControl from '../components/SegmentedControl';
 import PageHeader from '../components/PageHeader';
+import DesktopPanel from '../components/DesktopPanel';
 import { useMediaQuery } from '../components/useMediaQuery';
 
 type Panel = 'login' | 'register';
@@ -303,15 +304,7 @@ export default function AccountPage() {
       {/* 后端服务器：账户 API 与 opencode 反代是同一个地址 */}
       <Section title={desktop ? '本机服务' : '反代服务 / 后端 URL'}>
         {desktop ? (
-          <>
-            <p className="mb-1.5 text-xs text-secondary">服务地址</p>
-            <div className="rounded-lg border border-line bg-page px-3 py-2 text-sm text-secondary">
-              {serverUrl || window.location.origin}
-            </div>
-            <p className="mt-1.5 text-[11px] leading-snug text-muted">
-              桌面模式：请求自动经本机转发到各 opencode（不受 CORS / 混合内容限制），无需配置反代地址与密钥。
-            </p>
-          </>
+          <DesktopPanel />
         ) : (
           <>
             <p className="mb-1.5 text-xs text-secondary">后端服务器地址</p>
