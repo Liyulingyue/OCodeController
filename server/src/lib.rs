@@ -4,6 +4,8 @@
 //  - bin（`ocode-server`）：命令行独立进程，监听配置里的地址
 //  - desktop（Tauri 壳）：同进程内起在 127.0.0.1:随机端口，窗口加载它
 // 因此这里只暴露"组装 Router"与"构造状态"，监听/CLI 都留给各自的宿主。
+pub use reqwest;
+
 pub mod auth;
 pub mod config;
 pub mod datetime;

@@ -2,79 +2,389 @@
 //
 // 设计要点：
 // - **同进程**：axum 服务与窗口跑在同一个进程里，不 spawn 子进程
-// - **只监听回环**：127.0.0.1:随机端口 → 只有本机能访问，局域网也打不开
+// - **绑定可切**：默认只监听回环（127.0.0.1:16801）；可在「我的」页切成 0.0.0.0，
+//   让局域网内的手机 / 其他电脑用这个 exe 提供的 PWA + 反代
 // - **窗口加载本机服务**：webview 打开 http://127.0.0.1:<port>，与 API 同源
 //   → 浏览器那套限制（混合内容 / CORS / PNA / 证书信任）全部不适用
 // - **真正的转发由 Rust 侧完成**：webview 只跟 127.0.0.1 说话，
 //   去连用户的内网 opencode 的是 Rust 进程 → 无 CORS、无混合内容
+// - **反代密钥**：局域网模式下必须有钥匙。密钥**不**写进页面（否则局域网任何设备
+//   打开页面就拿到了），只能通过仅回环可访问的 GET /__desktop 取到 —— 于是
+//   「桌面自己的窗口能看到密钥、局域网设备看不到」，密钥即邀请码。
 //
-// 用户视角：双击 exe → 窗口打开 → 只填 opencode 后端（内网地址 + 密码）即可。
+// 配置落在 exe 同级 data/desktop.json（便携模式，随 exe 走）。
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::extract::{ConnectInfo, Extension};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
 use ocode_server::config::Config;
 use ocode_server::db::Db;
-use ocode_server::{build_http_client, build_router, AppState};
+use ocode_server::{build_http_client, build_router, reqwest, AppState};
+use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tokio::net::TcpListener;
+use tokio::sync::{watch, RwLock};
 
-/// 前端引导脚本：告知前端"运行在桌面模式"，并给出本机服务地址
-fn bootstrap_script() -> String {
-    // 窗口就加载 http://127.0.0.1:<port>，所以 origin 就是后端服务器地址
-    "window.__OC_DESKTOP__ = true;".to_string()
+// ---------------------------------------------------------------- 配置
+
+/// 桌面端配置（持久化在 exe 同级 data/desktop.json）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopConfig {
+    /// "loopback"（仅本机可达）| "lan"（局域网可达）
+    pub bind: String,
+    /// 监听端口（0 = 随机）
+    pub port: u16,
+    /// 反代密钥（客户端须带 X-Proxy-Token 才能转发）
+    pub proxy_token: String,
+    /// 是否允许注册新账户
+    pub allow_register: bool,
 }
 
-/// 组装服务状态：与命令行版同一套账户 API + 反代
-fn build_state() -> Result<AppState, Box<dyn std::error::Error>> {
-    // 数据目录：exe 同级的 data/（便携模式）
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let data_dir = exe_dir.join("data");
-    let _ = std::fs::create_dir_all(&data_dir);
-
-    // 桌面模式：固定监听回环随机端口 + 数据目录 + 前端资源由本机服务托管
-    let config = Config::desktop(data_dir.join("ocode.db"), frontend_dir());
-
-    let db = Db::open(&config.db)?;
-    let client = build_http_client(&config)?;
-    Ok(AppState {
-        config,
-        db,
-        client,
-        bootstrap: Some(bootstrap_script()),
-    })
-}
-
-/// 前端资源目录：优先 exe 同级 resources/，其次开发时的 ../pwa/dist
-fn frontend_dir() -> std::path::PathBuf {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    if let Some(dir) = &exe_dir {
-        let bundled = dir.join("resources");
-        if bundled.join("index.html").exists() {
-            return bundled;
-        }
-        let dev = dir.join("..").join("..").join("pwa").join("dist");
-        if dev.join("index.html").exists() {
-            return dev;
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            bind: "loopback".to_string(),
+            port: 16801,
+            proxy_token: random_token(),
+            allow_register: true,
         }
     }
-    std::path::PathBuf::from("../pwa/dist")
 }
 
-/// 启动本机服务，返回实际监听地址
-async fn start_server(state: AppState) -> Result<String, Box<dyn std::error::Error>> {
-    let app = build_router(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let url = format!("http://{}", addr);
-    tracing::info!(%url, "本机服务已启动");
+/// 运行时信息（对外可见的部分；密钥只在 /__desktop 里给回环来源）
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInfo {
+    pub bind: String,
+    pub port: u16,
+    pub allow_register: bool,
+    pub local_url: String,
+    pub lan_urls: Vec<String>,
+}
 
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app.into_make_service()).await {
-            tracing::error!(error = %e, "本机服务异常退出");
+/// /__desktop 的完整信息（含密钥，仅回环来源可见）
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSecret {
+    #[serde(flatten)]
+    pub info: DesktopInfo,
+    pub proxy_token: String,
+}
+
+/// POST /__desktop 的补丁
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPatch {
+    pub bind: Option<String>,
+    pub port: Option<u16>,
+    pub allow_register: Option<bool>,
+    pub regenerate_token: Option<bool>,
+}
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn config_path() -> PathBuf {
+    exe_dir().join("data").join("desktop.json")
+}
+
+fn load_config() -> DesktopConfig {
+    let path = config_path();
+    let cfg = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<DesktopConfig>(&s).ok())
+        .unwrap_or_default();
+    // 首次运行（或文件损坏）：写回一份
+    if !path.exists() {
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let _ = save_config(&cfg);
+    }
+    cfg
+}
+
+fn save_config(cfg: &DesktopConfig) -> std::io::Result<()> {
+    let path = config_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(cfg).unwrap_or_default())
+}
+
+/// 32 位十六进制随机串（系统随机源）
+fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        // 极端情况下退化为时间+pid 派生
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        bytes[..8].copy_from_slice(&nanos.to_le_bytes());
+        bytes[8..].copy_from_slice(&(std::process::id() as u64).to_le_bytes());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 本机在局域网里的 IPv4（用一次 UDP connect 取本机源地址，不发包）
+fn lan_ips() -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                if let IpAddr::V4(v4) = addr.ip() {
+                    out.push(v4);
+                }
+            }
         }
+    }
+    out
+}
+
+fn listen_addr(cfg: &DesktopConfig) -> SocketAddr {
+    let ip = if cfg.bind == "lan" { "0.0.0.0" } else { "127.0.0.1" };
+    format!("{ip}:{}", cfg.port)
+        .parse()
+        .expect("监听地址合法")
+}
+
+/// 允许的跨域来源：只放行本机的回环地址与局域网地址
+fn cors_origins(port: u16, lan: &[Ipv4Addr]) -> String {
+    let mut list = vec![
+        format!("http://127.0.0.1:{port}"),
+        format!("http://localhost:{port}"),
+    ];
+    for ip in lan {
+        list.push(format!("http://{ip}:{port}"));
+    }
+    list.join(",")
+}
+
+// ---------------------------------------------------------------- 控制通道
+
+/// 桌面配置的控制通道：变更广播给服务循环
+struct DesktopCtl {
+    tx: watch::Sender<DesktopConfig>,
+    cfg_path: PathBuf,
+    info: Arc<RwLock<DesktopInfo>>,
+}
+
+impl DesktopCtl {
+    async fn info(&self) -> DesktopInfo {
+        self.info.read().await.clone()
+    }
+}
+
+/// 仅回环来源可访问：局域网设备不能读密钥、不能改配置
+fn is_loopback(peer: SocketAddr) -> bool {
+    peer.ip().is_loopback()
+}
+
+async fn desktop_get(
+    Extension(ctl): Extension<Arc<DesktopCtl>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !is_loopback(peer) {
+        return (StatusCode::FORBIDDEN, "仅本机可访问桌面配置").into_response();
+    }
+    let info = ctl.info().await;
+    Json(DesktopSecret {
+        info,
+        proxy_token: ctl.tx.borrow().proxy_token.clone(),
+    })
+    .into_response()
+}
+
+async fn desktop_post(
+    Extension(ctl): Extension<Arc<DesktopCtl>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(patch): Json<DesktopPatch>,
+) -> Response {
+    if !is_loopback(peer) {
+        return (StatusCode::FORBIDDEN, "仅本机可修改桌面配置").into_response();
+    }
+    let mut cfg = ctl.tx.borrow().clone();
+    if let Some(bind) = patch.bind {
+        if bind != "loopback" && bind != "lan" {
+            return (StatusCode::BAD_REQUEST, "bind 只能是 loopback 或 lan").into_response();
+        }
+        cfg.bind = bind;
+    }
+    if let Some(port) = patch.port {
+        cfg.port = port;
+    }
+    if let Some(v) = patch.allow_register {
+        cfg.allow_register = v;
+    }
+    if patch.regenerate_token.unwrap_or(false) {
+        cfg.proxy_token = random_token();
+    }
+    if let Err(e) = std::fs::write(&ctl.cfg_path, serde_json::to_string_pretty(&cfg).unwrap_or_default()) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("保存配置失败：{e}")).into_response();
+    }
+    // 广播 → 服务循环会重新绑定；等它生效再回最新信息（端口/绑定可能已变）
+    let _ = ctl.tx.send(cfg.clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut current = ctl.info().await;
+    while std::time::Instant::now() < deadline {
+        current = ctl.info().await;
+        if current.bind == cfg.bind && (cfg.port == 0 || current.port == cfg.port) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Json(DesktopSecret {
+        info: current,
+        proxy_token: cfg.proxy_token,
+    })
+    .into_response()
+}
+
+/// 桌面专属路由（合并到服务端路由之上）
+fn desktop_router(ctl: Arc<DesktopCtl>) -> Router {
+    Router::new()
+        .route("/__desktop", get(desktop_get).post(desktop_post))
+        .layer(axum::Extension(ctl))
+}
+
+// ---------------------------------------------------------------- 引导脚本
+
+/// 注入前端的引导脚本：只告知"运行在桌面模式"与非敏感信息。
+/// **不包含反代密钥** —— 否则局域网任何设备打开页面就拿到了。
+fn bootstrap_script(info: &DesktopInfo) -> String {
+    let payload = serde_json::json!({
+        "bind": info.bind,
+        "port": info.port,
+        "allowRegister": info.allow_register,
+        "localUrl": info.local_url,
+        "lanUrls": info.lan_urls,
     });
-    Ok(url)
+    format!(
+        "window.__OC_DESKTOP__ = true; window.__OC_DESKTOP_INFO__ = {payload};"
+    )
+}
+
+// ---------------------------------------------------------------- 服务循环
+
+/// 启动/重启本机服务：配置变化（绑定方式/端口/密钥/注册开关）时重新绑定监听
+async fn serve_loop(
+    db: Db,
+    client: reqwest::Client,
+    frontend: PathBuf,
+    mut rx: watch::Receiver<DesktopConfig>,
+    ctl: Arc<DesktopCtl>,
+    handle: tauri::AppHandle,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut last_good = rx.borrow().clone();
+    let mut last_url = String::new();
+
+    loop {
+        let cfg = rx.borrow().clone();
+        let want = listen_addr(&cfg);
+
+        let listener = match TcpListener::bind(want).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::error!(addr = %want, error = %e, "绑定失败，回退到上一个配置");
+                let fallback = last_good.clone();
+                match TcpListener::bind(listen_addr(&fallback)).await {
+                    Ok(l) => {
+                        last_good = fallback;
+                        l
+                    }
+                    Err(e2) => {
+                        tracing::error!(error = %e2, "回退绑定也失败");
+                        return Err(e2.into());
+                    }
+                }
+            }
+        };
+        last_good = cfg.clone();
+
+        let local = listener.local_addr()?;
+        let port = local.port();
+        let lan = lan_ips();
+        let lan_urls: Vec<String> = lan.iter().map(|ip| format!("http://{ip}:{port}")).collect();
+        let info = DesktopInfo {
+            bind: cfg.bind.clone(),
+            port,
+            allow_register: cfg.allow_register,
+            local_url: format!("http://127.0.0.1:{port}"),
+            lan_urls: lan_urls.clone(),
+        };
+        *ctl.info.write().await = info.clone();
+
+        // 组装状态：桌面模式下监听/来源/密钥/注册开关都按配置来
+        let mut config = Config::desktop(
+            exe_dir().join("data").join("ocode.db"),
+            frontend.clone(),
+        );
+        config.listen = local;
+        config.cors_origins = cors_origins(port, &lan);
+        config.proxy_token = Some(cfg.proxy_token.clone());
+        config.allow_register = cfg.allow_register;
+
+        let state = AppState {
+            config,
+            db: db.clone(),
+            client: client.clone(),
+            bootstrap: Some(bootstrap_script(&info)),
+        };
+        let app = build_router(state).merge(desktop_router(ctl.clone()));
+
+        // 端口变了 → 窗口要跳到新地址
+        let url = format!("http://127.0.0.1:{port}");
+        if url != last_url {
+            last_url = url.clone();
+            if let Some(w) = handle.get_webview_window("main") {
+                if let Ok(parsed) = url.parse() {
+                    let _ = w.navigate(parsed);
+                }
+            }
+        }
+        tracing::info!(%url, bind = %cfg.bind, lan = ?lan_urls, "本机服务已启动");
+
+        let mut serve = tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
+                tracing::error!(error = %e, "本机服务异常退出");
+            }
+        });
+
+        tokio::select! {
+            _ = &mut serve => break,
+            _ = rx.changed() => {
+                // 配置变了 → 中断旧监听（确保端口释放）→ 重新绑定
+                serve.abort();
+                let _ = serve.await;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- 入口
+
+/// 前端资源目录：优先 exe 同级 resources/，其次开发时的 ../pwa/dist
+fn frontend_dir() -> PathBuf {
+    let dir = exe_dir();
+    let bundled = dir.join("resources");
+    if bundled.join("index.html").exists() {
+        return bundled;
+    }
+    let dev = dir.join("..").join("..").join("pwa").join("dist");
+    if dev.join("index.html").exists() {
+        return dev;
+    }
+    PathBuf::from("../pwa/dist")
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -88,33 +398,69 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
-            let state = build_state()?;
             let handle = app.handle().clone();
 
-            // 在后台运行时启动本机服务，拿到端口后再开窗
             tauri::async_runtime::block_on(async {
-                let url = start_server(state).await?;
+                // 配置与控制通道
+                let cfg = load_config();
+                let (tx, rx) = watch::channel(cfg.clone());
+                let info = Arc::new(RwLock::new(DesktopInfo {
+                    bind: cfg.bind.clone(),
+                    port: cfg.port,
+                    allow_register: cfg.allow_register,
+                    local_url: String::new(),
+                    lan_urls: Vec::new(),
+                }));
+                let ctl = Arc::new(DesktopCtl {
+                    tx,
+                    cfg_path: config_path(),
+                    info,
+                });
 
-                let mut builder = WebviewWindowBuilder::new(
-                    &handle,
-                    "main",
-                    WebviewUrl::External(url.parse()?),
-                )
-                .title("OCodeController")
-                .inner_size(1180.0, 780.0)
-                .min_inner_size(480.0, 520.0)
-                .resizable(true);
+                // 数据与 HTTP 客户端
+                let data_dir = exe_dir().join("data");
+                let _ = std::fs::create_dir_all(&data_dir);
+                let db = Db::open(&data_dir.join("ocode.db"))?;
+                let client = build_http_client(&Config::desktop(
+                    data_dir.join("ocode.db"),
+                    frontend_dir(),
+                ))?;
+
+                // 先起服务（拿到端口），再开窗
+                let frontend = frontend_dir();
+                let ctl2 = ctl.clone();
+                let handle2 = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = serve_loop(db, client, frontend, rx, ctl2, handle2).await {
+                        tracing::error!(error = %e, "本机服务循环退出");
+                    }
+                });
+
+                // 等端口就绪
+                let mut builder = None;
+                for _ in 0..100 {
+                    let info = ctl.info().await;
+                    if !info.local_url.is_empty() {
+                        builder = Some(info.local_url.clone());
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                let url = builder.ok_or("本机服务启动超时")?;
+
+                let mut win = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url.parse()?))
+                    .title("OCodeController")
+                    .inner_size(1180.0, 780.0)
+                    .min_inner_size(480.0, 520.0)
+                    .resizable(true);
 
                 #[cfg(target_os = "windows")]
                 {
-                    builder = builder
-                        .decorations(true)
-                        .shadow(true);
+                    win = win.decorations(true).shadow(true);
                 }
 
-                builder.build()?;
+                win.build()?;
 
-                // 窗口显示后聚焦
                 if let Some(w) = handle.get_webview_window("main") {
                     let _ = w.show();
                     let _ = w.set_focus();
