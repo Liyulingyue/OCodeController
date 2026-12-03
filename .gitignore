@@ -49,3 +49,6 @@ signing.properties
 logs/
 
 build-profile.json5.local
+
+# 本机部署覆盖（不进版本库）：密钥/开关等主机相关配置
+docker-compose.override.yml
