@@ -1,20 +1,15 @@
-// 后端管理：列表（点卡片展开详情，网页入口用独立按钮）
-import { useState } from 'react';
+// 后端管理：列表（点卡片进配置；打开 Web UI 的入口在配置页里）
 import { Link, useNavigate } from 'react-router';
 import { useBackends, type Backend } from '../stores/backends';
 import PageHeader from '../components/PageHeader';
 
 function BackendCard({ b }: { b: Backend }) {
-  const [open, setOpen] = useState(false);
   const navigate = useNavigate();
-
   return (
-    <li className="overflow-hidden rounded-xl border border-line-light bg-surface">
-      {/* 整卡可点：展开 / 收起详情 */}
+    <li>
       <button
-        className="w-full p-3.5 text-left transition-colors hover:bg-page"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
+        className="w-full rounded-xl border border-line-light bg-surface p-3.5 text-left transition-colors hover:bg-page"
+        onClick={() => navigate(`/backends/${b.id}/edit`)}
       >
         <div className="flex items-center gap-2">
           <span className="truncate text-[15px] font-medium">{b.notes || b.url}</span>
@@ -23,14 +18,6 @@ function BackendCard({ b }: { b: Backend }) {
               远
             </span>
           )}
-          <span
-            className={`ml-auto shrink-0 text-secondary transition-transform duration-200 ${
-              open ? 'rotate-90' : ''
-            }`}
-            aria-hidden
-          >
-            ›
-          </span>
         </div>
         <p className="mt-1 truncate text-xs text-secondary">{b.url}</p>
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -47,60 +34,9 @@ function BackendCard({ b }: { b: Backend }) {
               不同步
             </span>
           )}
+          <span className="ml-auto shrink-0 text-[11px] text-accent">配置 →</span>
         </div>
       </button>
-
-      {/* 展开的详情 */}
-      {open && (
-        <div className="border-t border-line-light px-3.5 pb-3 pt-2.5">
-          <dl className="space-y-1.5 text-[12px]">
-            <div className="flex gap-2">
-              <dt className="w-16 shrink-0 text-muted">地址</dt>
-              <dd className="min-w-0 flex-1 break-all">{b.url}</dd>
-            </div>
-            <div className="flex gap-2">
-              <dt className="w-16 shrink-0 text-muted">鉴权</dt>
-              <dd className="min-w-0 flex-1 break-all">
-                {b.authToken ? `${b.username || 'opencode'} / ••••••••` : '无'}
-              </dd>
-            </div>
-            <div className="flex gap-2">
-              <dt className="w-16 shrink-0 text-muted">别名</dt>
-              <dd className="min-w-0 flex-1 break-all">
-                {b.alias ? (
-                  <>
-                    /oc/{b.alias}
-                    {b.viaAlias ? '（经别名访问）' : '（未启用别名访问）'}
-                  </>
-                ) : (
-                  '未设置'
-                )}
-              </dd>
-            </div>
-            <div className="flex gap-2">
-              <dt className="w-16 shrink-0 text-muted">云同步</dt>
-              <dd className="min-w-0 flex-1">{b.syncEnabled === false ? '不参与同步' : '参与同步'}</dd>
-            </div>
-          </dl>
-
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <a
-              href={b.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-lg border border-line px-2.5 py-1.5 text-xs text-secondary transition-colors hover:bg-page"
-            >
-              打开 Web UI ↗
-            </a>
-            <button
-              className="rounded-lg border border-line px-2.5 py-1.5 text-xs text-secondary transition-colors hover:bg-page"
-              onClick={() => navigate(`/backends/${b.id}/edit`)}
-            >
-              配置
-            </button>
-          </div>
-        </div>
-      )}
     </li>
   );
 }
@@ -142,7 +78,7 @@ export default function BackendsPage() {
         </ul>
       )}
       <p className="px-5 pb-4 text-center text-[11px] text-muted">
-        点击卡片展开详情；「打开 Web UI」会在新窗口打开该后端
+        点击后端进入配置；配置页里可打开该后端的 Web UI
       </p>
     </div>
   );
