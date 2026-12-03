@@ -56,6 +56,8 @@ export default function ChatPage() {
   const [sseConnected, setSseConnected] = useState(false);
   /** 是否显示「回到底部」按钮（用户上滑离开底部时出现） */
   const [showScrollDown, setShowScrollDown] = useState(false);
+  /** 正在重新拉取历史消息 */
+  const [refreshing, setRefreshing] = useState(false);
 
   const sseRef = useRef<SseConnection | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -315,6 +317,38 @@ export default function ChatPage() {
     };
   }, [remoteId, backend, directory, handleSseEvent]);
 
+  /**
+   * 重新拉取当前会话的历史（挂载时、点「刷新」时都用它）。
+   * 展示条数按「历史消息加载」设置：最近 20 条 → 只显示最新 20 条；全部 → 一次拉 200 条。
+   */
+  const reloadHistory = useCallback(async () => {
+    if (!meta || !backend) return;
+    // 远程会话可能仍在创建中：等它落定再拉历史，
+    // 否则会发出 /api/session//message 这类空 id 请求
+    const rid = meta.remoteSessionId || (creatingRef.current ? await creatingRef.current : '');
+    if (!rid) return;
+    try {
+      // v2 的 cursor 恒返回（哪怕已到末尾），所以用「本页是否拉满」判断还有没有更早的
+      const latest = useSettings.getState().historyLoadMode === 'latest';
+      const LIMIT = latest ? 20 : 200; // 200 = v2 上限
+      const page = await opencodeApi.getMessages(
+        backend,
+        directory,
+        rid,
+        latest ? { limit: LIMIT, order: 'desc' } : { limit: LIMIT },
+      );
+      if (!mountedRef.current) return;
+      // getMessages 契约：已按时间升序返回
+      setMessages(page.messages.map(toDisplay));
+      const count = page.rawCount ?? page.messages.length;
+      const cursor = count >= LIMIT ? page.olderCursor : '';
+      setHistoryCursor(cursor);
+      historyCursorRef.current = cursor;
+    } catch {
+      // 网络失败：保留现有内容
+    }
+  }, [meta, backend, directory]);
+
   // ---- 初始加载 ----
 
   useEffect(() => {
@@ -351,36 +385,7 @@ export default function ChatPage() {
         scrollToBottom();
       }
       // 3) 网络历史
-      try {
-        // 远程会话可能仍在创建中：等它落定再拉历史，
-        // 否则会发出 /api/session//message 这类空 id 请求
-        const rid = meta.remoteSessionId || (creatingRef.current ? await creatingRef.current : '');
-        if (!rid) throw new Error('远程会话不可用');
-        // v2 的 cursor 恒返回（哪怕已到末尾），所以用「本页是否拉满」判断还有没有更早的
-        if (useSettings.getState().historyLoadMode === 'latest') {
-          const LIMIT = 20;
-          const page = await opencodeApi.getMessages(backend, directory, rid, { limit: LIMIT, order: 'desc' });
-          // getMessages 契约：已按时间升序返回
-          setMessages(page.messages.map(toDisplay));
-          // olderCursor 已按协议差异归一化（v1=previous / v2=next）
-          const count = page.rawCount ?? page.messages.length;
-          const cursor = count >= LIMIT ? page.olderCursor : '';
-          setHistoryCursor(cursor);
-          historyCursorRef.current = cursor;
-        } else {
-          const LIMIT = 200; // v2 上限
-          const page = await opencodeApi.getMessages(backend, directory, rid, { limit: LIMIT });
-          setMessages(page.messages.map(toDisplay));
-          // 也要记下 cursor：服务端默认只给一页（v2 默认 limit=50），
-          // 不记的话顶部哨兵拿不到游标 → 永远翻不了更早的消息
-          const count = page.rawCount ?? page.messages.length;
-          const cursor = count >= LIMIT ? page.olderCursor : '';
-          setHistoryCursor(cursor);
-          historyCursorRef.current = cursor;
-        }
-      } catch {
-        // 网络失败：保留缓存内容（离线回显）
-      }
+      await reloadHistory();
       scrollToBottom();
     })();
 
@@ -464,6 +469,17 @@ export default function ChatPage() {
   }, [loadOlder]);
 
   // ---- 草稿 ----
+
+  /** 刷新：重新拉取当前会话的消息（条数按「历史消息加载」设置） */
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await reloadHistory();
+      scrollToBottom(true);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [reloadHistory, scrollToBottom]);
 
   /** 「再问」：把这条用户消息填回输入框（用户可改后再发） */
   const handleResend = useCallback((text: string) => {
@@ -678,9 +694,20 @@ export default function ChatPage() {
         title={meta.title}
         subtitle={`${backendLabel}${sseConnected ? '' : ' · 未连接事件流'}`}
         right={
-          <button onClick={() => navigate(`/sessions/${id}/edit`)} className="px-1 text-lg text-secondary" aria-label="会话设置">
-            ⋯
-          </button>
+          <>
+            <button
+              onClick={() => void handleRefresh()}
+              disabled={refreshing}
+              className="px-1 text-lg leading-none text-secondary transition-colors hover:text-accent disabled:opacity-50"
+              aria-label="刷新会话消息"
+              title="重新拉取消息"
+            >
+              <span className={refreshing ? 'inline-block animate-spin' : 'inline-block'}>⟳</span>
+            </button>
+            <button onClick={() => navigate(`/sessions/${id}/edit`)} className="px-1 text-lg text-secondary" aria-label="会话设置">
+              ⋯
+            </button>
+          </>
         }
       />
 
