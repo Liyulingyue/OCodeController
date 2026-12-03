@@ -32,7 +32,7 @@ export default defineConfig({
         short_name: 'OCode',
         description: 'OpenCode 远程控制客户端',
         lang: 'zh-CN',
-        theme_color: '#07C160',
+        theme_color: '#111111',
         background_color: '#F5F5F5',
         display: 'standalone',
         start_url: '/',
