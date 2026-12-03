@@ -54,11 +54,15 @@ function SidebarToggle({
   return (
     <button
       onClick={onClick}
-      className="absolute top-1/2 z-30 flex h-14 w-4 -translate-y-1/2 items-center justify-center rounded-r-md border border-l-0 border-line bg-surface text-[10px] text-secondary opacity-70 transition-opacity hover:opacity-100 hover:text-accent"
+      className={`absolute top-1/2 z-30 flex h-16 w-5 -translate-y-1/2 items-center justify-center rounded-r-lg border border-l-0 text-base shadow-sm transition-colors ${
+        collapsed
+          ? 'border-accent/50 bg-accent/10 text-accent shadow-md hover:bg-accent hover:text-white'
+          : 'border-line bg-surface text-secondary hover:border-accent/40 hover:bg-accent/5 hover:text-accent'
+      }`}
       aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
       title={collapsed ? '展开侧栏' : '收起侧栏'}
     >
-      {collapsed ? '»' : '«'}
+      <span aria-hidden className="leading-none">{collapsed ? '»' : '«'}</span>
     </button>
   );
 }
