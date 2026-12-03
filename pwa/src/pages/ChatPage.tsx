@@ -447,6 +447,12 @@ export default function ChatPage() {
 
   // ---- 草稿 ----
 
+  /** 「再问」：把这条用户消息填回输入框（用户可改后再发） */
+  const handleResend = useCallback((text: string) => {
+    setInput(text);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+
   const onInputChange = (text: string) => {
     setInput(text);
     clearTimeout(draftTimerRef.current);
@@ -681,7 +687,9 @@ export default function ChatPage() {
               : ''}
         </div>
         <div className="content-col flex flex-col gap-1 px-3 pb-3 pt-1">
-          {shown.map((m) => <MessageView key={m.id} message={m} />)}
+          {shown.map((m) => (
+            <MessageView key={m.id} message={m} onResend={handleResend} />
+          ))}
         </div>
         {shown.length === 0 && (
           <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 px-8 text-center">

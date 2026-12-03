@@ -1,11 +1,12 @@
 // 单条消息视图
 // - 用户：右对齐中性气泡（最大 92%）
-// - 助手：无气泡、全宽左对齐；思考 / 执行过程各自成折叠卡片
-// - 操作行（时间戳 + 复制）：桌面 hover 才显形，触屏常驻
+// - 助手：无气泡、全宽左对齐；思考折叠卡 + 工具调用卡片
+// - 操作行（时间戳 / 信息 / 复制 / 再问）：桌面 hover 才显形，触屏常驻
 import { memo, useState } from 'react';
 import type { DisplayMessage } from '../chat/display';
 import { buildBlocks, plainText } from '../chat/messageBlocks';
 import MarkdownView from './MarkdownView';
+import ToolCard from './ToolCard';
 import { useSettings } from '../stores/settings';
 
 function formatTime(ts: number): string {
@@ -14,19 +15,11 @@ function formatTime(ts: number): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** 折叠卡片：思考（reasoning）/ 执行过程（tool） */
-function BlockCard({
-  label,
-  content,
-  tone,
-}: {
-  label: string;
-  content: string;
-  tone: 'reasoning' | 'tool';
-}) {
+/** 思考折叠卡 */
+function ThoughtCard({ content }: { content: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className={`my-2 overflow-hidden rounded-2xl ${tone === 'reasoning' ? 'bg-reasoning' : 'bg-tool'}`}>
+    <div className="my-2 overflow-hidden rounded-2xl bg-reasoning">
       <button
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center gap-1.5 px-3.5 py-2.5 text-left text-xs font-medium text-secondary transition-colors hover:text-primary"
@@ -37,7 +30,7 @@ function BlockCard({
         >
           ›
         </span>
-        {label}
+        思考
       </button>
       {open && (
         <div className="border-t border-line-light px-3.5 py-3">
@@ -50,9 +43,17 @@ function BlockCard({
   );
 }
 
-export default memo(function MessageView({ message }: { message: DisplayMessage }) {
+export default memo(function MessageView({
+  message,
+  onResend,
+}: {
+  message: DisplayMessage;
+  /** 「再问」：把这条用户消息填回输入框 */
+  onResend?: (text: string) => void;
+}) {
   const { immersive, enableMarkdown, displayUsername } = useSettings();
   const [copied, setCopied] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
 
   const copyable = message.raw ? plainText(message.raw).trim() : '';
   async function copy() {
@@ -67,6 +68,11 @@ export default memo(function MessageView({ message }: { message: DisplayMessage 
   }
 
   const isUser = message.role === 'user';
+  const model = message.model?.split('/').pop();
+  const elapsed =
+    message.raw?.info.time?.completed && message.raw.info.time.created
+      ? Math.max(0, message.raw.info.time.completed - message.raw.info.time.created)
+      : undefined;
 
   return (
     <div className="group w-full px-1">
@@ -78,9 +84,7 @@ export default memo(function MessageView({ message }: { message: DisplayMessage 
             </span>
           ) : (
             <span>
-              {message.model && (
-                <span className="text-accent">{message.model.split('/').pop()} · </span>
-              )}
+              {model && <span className="text-accent">{model} · </span>}
               {formatTime(message.timestamp)}
             </span>
           )}
@@ -132,21 +136,29 @@ export default memo(function MessageView({ message }: { message: DisplayMessage 
                 ) : null;
               }
               if (block.kind === 'thought') {
-                return <BlockCard key={i} label="思考" content={block.content} tone="reasoning" />;
+                return <ThoughtCard key={i} content={block.content} />;
               }
-              return <BlockCard key={i} label="执行过程" content={block.content} tone="tool" />;
+              return <ToolCard key={i} items={block.items} />;
             })}
         </div>
       )}
 
-      {/* 操作行：时间戳 + 复制（桌面 hover 显形） */}
+      {/* 操作行：时间戳 + 信息 + 复制 + 再问 */}
       {!message.isLoading && (
         <div
-          className={`msg-actions mt-1 flex h-5 items-center gap-2 text-[10px] text-muted ${
+          className={`msg-actions mt-1 flex h-5 items-center gap-2.5 text-[10px] text-muted ${
             isUser ? 'justify-end' : 'justify-start'
           }`}
         >
           <span className="tabular-nums">{formatTime(message.timestamp)}</span>
+          {(model || elapsed !== undefined) && (
+            <button
+              onClick={() => setShowInfo((v) => !v)}
+              className="rounded px-1 transition-colors hover:bg-hover hover:text-secondary"
+            >
+              信息
+            </button>
+          )}
           {copyable && (
             <button
               onClick={() => void copy()}
@@ -154,6 +166,21 @@ export default memo(function MessageView({ message }: { message: DisplayMessage 
             >
               {copied ? '已复制' : '复制'}
             </button>
+          )}
+          {isUser && onResend && copyable && (
+            <button
+              onClick={() => onResend(copyable)}
+              className="rounded px-1 transition-colors hover:bg-hover hover:text-secondary"
+            >
+              再问
+            </button>
+          )}
+          {showInfo && (
+            <span className="rounded bg-hover px-1.5 py-0.5 text-[10px] text-secondary">
+              {model ? `模型 ${model}` : ''}
+              {model && elapsed !== undefined ? ' · ' : ''}
+              {elapsed !== undefined ? `耗时 ${(elapsed / 1000).toFixed(1)}s` : ''}
+            </span>
           )}
         </div>
       )}

@@ -388,7 +388,7 @@ export default function AccountPage() {
       </Section>
 
       {!token && (caps === null || caps.login || caps.register) ? (
-        <Section title="登录 / 注册">
+        <Section title={caps?.register === false ? '登录' : '登录 / 注册'}>
           {!serverUrl && (
             <p className="mb-3 rounded-lg bg-page px-3 py-2 text-xs text-secondary">
               请先填写上方的「反代服务 / 后端 URL」，再登录或注册。
