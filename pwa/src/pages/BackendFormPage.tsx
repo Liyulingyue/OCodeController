@@ -202,6 +202,17 @@ export default function BackendFormPage() {
             className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm outline-none focus:border-accent"
             inputMode="url"
           />
+          {/* 打开该后端的 OpenCode Web UI */}
+          {url.trim() && (
+            <a
+              href={url.trim()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1.5 inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-xs text-secondary transition-colors hover:bg-page"
+            >
+              打开 Web UI ↗
+            </a>
+          )}
           {accountServerUrl && (
             <p className="mt-1 text-[11px] leading-relaxed text-muted">
               后端服务器 <span className="text-secondary">{accountServerUrl}</span>
