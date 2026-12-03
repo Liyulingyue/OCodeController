@@ -25,7 +25,7 @@ interface AppShellProps {
   emptyHint?: string;
 }
 
-function SectionSwitcher({ current, onCollapse }: { current: Section; onCollapse: () => void }) {
+function SectionSwitcher({ current }: { current: Section }) {
   return (
     <div className="flex shrink-0 items-center gap-1 border-b border-line bg-surface p-2">
       {sections.map((s) => (
@@ -39,15 +39,27 @@ function SectionSwitcher({ current, onCollapse }: { current: Section; onCollapse
           {s.label}
         </NavLink>
       ))}
-      <button
-        onClick={onCollapse}
-        className="ml-0.5 h-7 w-7 shrink-0 rounded-lg text-secondary transition-colors hover:bg-page hover:text-primary"
-        aria-label="收起侧栏"
-        title="收起侧栏"
-      >
-        «
-      </button>
     </div>
+  );
+}
+
+/** 侧栏折叠开关：始终贴在「侧栏 / 主区」的分界线上、垂直居中 —— 收起与展开同一位置 */
+function SidebarToggle({
+  collapsed,
+  onClick,
+}: {
+  collapsed: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="absolute top-1/2 z-30 flex h-14 w-4 -translate-y-1/2 items-center justify-center rounded-r-md border border-l-0 border-line bg-surface text-[10px] text-secondary opacity-70 transition-opacity hover:opacity-100 hover:text-accent"
+      aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+      title={collapsed ? '展开侧栏' : '收起侧栏'}
+    >
+      {collapsed ? '»' : '«'}
+    </button>
   );
 }
 
@@ -97,12 +109,17 @@ export default function AppShell({ section, detail, emptyHint }: AppShellProps) 
         <>
           <aside
             style={{ width }}
-            className="flex shrink-0 flex-col border-r border-line bg-page"
+            className="relative flex shrink-0 flex-col border-r border-line bg-page"
           >
-            <SectionSwitcher current={section} onCollapse={toggle} />
+            <SectionSwitcher current={section} />
             <div className="min-h-0 flex-1 overflow-y-auto">
               <MasterPane section={section} />
             </div>
+            {isDesktop && (
+              <span className="absolute right-0 top-1/2 z-30 -translate-y-1/2">
+                <SidebarToggle collapsed={false} onClick={toggle} />
+              </span>
+            )}
           </aside>
           {/* 拖拽条：4px 命中区，视觉上 1px */}
           <div
@@ -116,16 +133,7 @@ export default function AppShell({ section, detail, emptyHint }: AppShellProps) 
       )}
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        {isDesktop && collapsed && (
-          <button
-            onClick={toggle}
-            className="absolute left-0 top-1/2 z-30 -translate-y-1/2 rounded-r-lg border border-l-0 border-line bg-surface px-1 py-3 text-xs text-secondary transition-colors hover:text-accent"
-            aria-label="展开侧栏"
-            title="展开侧栏"
-          >
-            »
-          </button>
-        )}
+        {isDesktop && collapsed && <SidebarToggle collapsed onClick={toggle} />}
 
         <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {content ?? (
