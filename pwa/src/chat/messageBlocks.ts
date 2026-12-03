@@ -1,51 +1,63 @@
-// 将 OpenCodeMessage 拆分为可渲染块：正文（markdown）/ 思考 / 执行过程（折叠）
-// 对齐 legacy ChatViewModel.formatPartContent 的语义。
+// 将 OpenCodeMessage 拆分为可渲染块：正文（markdown）/ 思考 / 工具调用（结构化卡片）
+// 工具不再拼成纯文本，而是保留 name/status/output/error/耗时，供卡片渲染。
 import type { OpenCodeMessage, OpenCodeMessagePart } from '../api/types';
+
+export type ToolStatus = 'pending' | 'running' | 'completed' | 'error';
+
+/** 一个工具调用条目（卡片的一行） */
+export interface ToolEntry {
+  /** 稳定标识（callID 优先，用于分组与展开状态） */
+  id: string;
+  /** 工具名（read / bash / edit …） */
+  name: string;
+  /** 展示标题（工具自述优先） */
+  title: string;
+  status: ToolStatus;
+  /** 输出内容 */
+  output?: string;
+  /** 错误信息 */
+  error?: string;
+  /** 耗时（ms），有起止时间才有 */
+  duration?: number;
+}
 
 export type RenderBlock =
   | { kind: 'text'; content: string }
   | { kind: 'thought'; content: string }
-  | { kind: 'steps'; content: string };
+  | { kind: 'tools'; items: ToolEntry[] };
 
-function formatPart(part: OpenCodeMessagePart): string {
-  switch (part.type) {
-    case 'tool': {
-      const state = part.state;
-      if (state?.status === 'completed') {
-        return `[工具: ${state.title || part.tool}]\n${state.output || ''}`;
-      }
-      if (state?.status === 'error') {
-        return `[工具出错: ${state.error || '未知错误'}]`;
-      }
-      if (state?.status === 'running' || state?.status === 'pending') {
-        return `[执行中: ${state.title || part.tool}…]`;
-      }
-      return `[工具: ${part.tool || 'unknown'}]`;
-    }
-    case 'file': {
-      const filename = (part.metadata?.['filename'] as string) || 'unknown';
-      return `[文件: ${filename}]`;
-    }
-    default:
-      return '';
-  }
+function partToTool(part: OpenCodeMessagePart): ToolEntry {
+  const st = part.state;
+  const isFile = part.type === 'file';
+  const name = isFile ? 'file' : part.tool || part.type;
+  const fileName = (part.metadata?.['filename'] as string) || '文件';
+  const title = st?.title || (isFile ? fileName : name);
+  const duration =
+    part.time?.start && part.time?.end ? Math.max(0, part.time.end - part.time.start) : undefined;
+  return {
+    id: part.callID || part.id || `${name}:${title}`,
+    name,
+    title,
+    status: st?.status ?? 'completed',
+    output: st?.output,
+    error: st?.error,
+    duration,
+  };
 }
 
 export function buildBlocks(message: OpenCodeMessage): RenderBlock[] {
   const blocks: RenderBlock[] = [];
   let textBuf: string[] = [];
-  let stepsBuf: string[] = [];
-  let inSteps = false;
+  let toolBuf: ToolEntry[] = [];
 
   const flushText = () => {
     const content = textBuf.join('\n\n').trim();
     if (content) blocks.push({ kind: 'text', content });
     textBuf = [];
   };
-  const flushSteps = () => {
-    const content = stepsBuf.join('\n\n').trim();
-    if (content) blocks.push({ kind: 'steps', content });
-    stepsBuf = [];
+  const flushTools = () => {
+    if (toolBuf.length > 0) blocks.push({ kind: 'tools', items: toolBuf });
+    toolBuf = [];
   };
 
   for (const part of message.parts) {
@@ -55,18 +67,17 @@ export function buildBlocks(message: OpenCodeMessage): RenderBlock[] {
         break;
       case 'reasoning':
         flushText();
-        flushSteps();
+        flushTools();
         // 空思考块不渲染（否则会出现一个没有内容的折叠条）
         if (part.text?.trim()) blocks.push({ kind: 'thought', content: part.text });
         break;
-      case 'step-start':
+      case 'tool':
+      case 'file':
         flushText();
-        inSteps = true;
+        toolBuf.push(partToTool(part));
         break;
+      case 'step-start':
       case 'step-finish':
-        if (inSteps) flushSteps();
-        inSteps = false;
-        break;
       case 'snapshot':
       case 'patch':
       case 'agent':
@@ -75,22 +86,20 @@ export function buildBlocks(message: OpenCodeMessage): RenderBlock[] {
       case 'retry':
         break;
       default: {
-        // tool / file 等都归入执行过程
-        const line = formatPart(part);
-        if (!line) break;
-        if (inSteps) {
-          stepsBuf.push(line);
-        } else {
-          flushText();
-          stepsBuf.push(line);
-          inSteps = true;
-        }
+        // 未知类型：保留为一条工具条目，不丢内容
+        flushText();
+        toolBuf.push({
+          id: part.id || `${part.type}-${toolBuf.length}`,
+          name: part.type,
+          title: part.type,
+          status: 'completed',
+        });
         break;
       }
     }
   }
   flushText();
-  flushSteps();
+  flushTools();
 
   if (message.info.error) {
     blocks.push({ kind: 'text', content: `[错误: ${message.info.error.name}]` });
@@ -110,4 +119,11 @@ export function modelLabel(message: OpenCodeMessage): string | undefined {
     return `${message.info.providerID}/${message.info.modelID}`;
   }
   return undefined;
+}
+
+/** 工具分组摘要：按工具名归并 → "bash ×2 · read ×1" */
+export function summarizeTools(items: ToolEntry[]): string {
+  const counts = new Map<string, number>();
+  for (const it of items) counts.set(it.name, (counts.get(it.name) || 0) + 1);
+  return [...counts.entries()].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(' · ');
 }
