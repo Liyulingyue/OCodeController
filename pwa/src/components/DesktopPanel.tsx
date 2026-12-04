@@ -73,7 +73,7 @@ export default function DesktopPanel() {
     void fetchDesktopSecret().then((s) => {
       if (!alive) return;
       setInfo(s);
-      if (s) setPort(String(s.port));
+      if (s) setPort(s.configuredPort ? String(s.configuredPort) : "");
     });
     return () => {
       alive = false;
@@ -86,7 +86,7 @@ export default function DesktopPanel() {
     try {
       const s = await updateDesktopConfig(patch);
       setInfo(s);
-      setPort(String(s.port));
+      setPort(s.configuredPort ? String(s.configuredPort) : "");
       setMsg({ kind: 'ok', text: '已应用' });
     } catch (e) {
       setMsg({ kind: 'err', text: e instanceof Error ? e.message : String(e) });

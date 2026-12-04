@@ -33,6 +33,12 @@ void useAuth.getState().detectSameOriginServer();
 // 桌面版：反代密钥由本机桌面服务持有（仅回环可读）→ 自动带上，
 // 否则桌面里的 PWA 转发到 opencode 会被门禁拦下
 if (isDesktop()) {
+  // 桌面版一律走本机反代：exe 内置代理就是为绕开 CORS / 混合内容准备的，
+  // 直连 opencode 在浏览器规则下多半会被挡（auto 只在 https→http 时才转）
+  if (useSettings.getState().proxyMode !== 'always') {
+    useSettings.getState().setProxyMode('always');
+    syncTransport();
+  }
   // 端口默认随机 → 每次启动 origin 都可能变；后端地址直接跟随当前页面
   // （用 setState 而非 setServerUrl：后者会清掉登录态，而库没变、token 仍有效）
   if (useAuth.getState().serverUrl !== window.location.origin) {

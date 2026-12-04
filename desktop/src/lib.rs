@@ -63,7 +63,10 @@ impl Default for DesktopConfig {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopInfo {
     pub bind: String,
+    /// 实际监听端口（局域网模式下也用它拼地址）
     pub port: u16,
+    /// 配置里的端口（0 = 随机；面板输入框显示这个）
+    pub configured_port: u16,
     pub allow_register: bool,
     pub local_url: String,
     pub lan_urls: Vec<String>,
@@ -322,6 +325,7 @@ async fn serve_loop(
         let info = DesktopInfo {
             bind: cfg.bind.clone(),
             port,
+            configured_port: cfg.port,
             allow_register: cfg.allow_register,
             local_url: format!("http://127.0.0.1:{port}"),
             lan_urls: lan_urls.clone(),
@@ -437,6 +441,7 @@ pub fn run() {
                 let info = Arc::new(RwLock::new(DesktopInfo {
                     bind: cfg.bind.clone(),
                     port: cfg.port,
+                    configured_port: cfg.port,
                     allow_register: cfg.allow_register,
                     local_url: String::new(),
                     lan_urls: Vec::new(),

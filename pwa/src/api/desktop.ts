@@ -7,7 +7,10 @@
 export interface DesktopInfo {
   /** loopback = 仅本机可达；lan = 局域网可达 */
   bind: 'loopback' | 'lan';
+  /** 实际监听端口 */
   port: number;
+  /** 配置里的端口（0 = 随机） */
+  configuredPort: number;
   allowRegister: boolean;
   localUrl: string;
   lanUrls: string[];
