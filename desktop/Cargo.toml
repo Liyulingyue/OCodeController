@@ -26,5 +26,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # 系统随机源（生成反代密钥）
 getrandom = "0.3"
+# 把 pwa/dist 编进 exe：单文件拷到任何目录都能跑（运行时解包到 data/web）
+include_dir = "0.7"
 # 复用 server/ 的账户 API + 反代 + 静态托管
 ocode-server = { path = "../server" }

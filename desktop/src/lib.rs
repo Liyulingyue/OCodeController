@@ -377,7 +377,29 @@ async fn serve_loop(
 
 // ---------------------------------------------------------------- 入口
 
-/// 前端资源目录：优先 exe 同级 resources/，其次开发时的 ../pwa/dist
+/// 编进二进制的 PWA 产物（构建时取自 pwa/dist）
+static EMBEDDED_WEB: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/../pwa/dist");
+
+/// 把内嵌前端解包到 dir（每次启动都覆盖，保证和 exe 版本一致）
+fn extract_embedded_web(dir: &std::path::Path) -> std::io::Result<()> {
+    fn walk(node: &include_dir::Dir<'_>, base: &std::path::Path) -> std::io::Result<()> {
+        for file in node.files() {
+            let out = base.join(file.path());
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, file.contents())?;
+        }
+        for sub in node.dirs() {
+            walk(sub, base)?;
+        }
+        Ok(())
+    }
+    walk(&EMBEDDED_WEB, dir)
+}
+
+/// 前端资源目录：优先 exe 同级 resources/，其次开发时的 ../pwa/dist，
+/// 都没有就把内嵌的一份解包到 exe 同级 data/web —— 于是 exe 单文件拷到哪都能用
 fn frontend_dir() -> PathBuf {
     let dir = exe_dir();
     let bundled = dir.join("resources");
@@ -388,7 +410,11 @@ fn frontend_dir() -> PathBuf {
     if dev.join("index.html").exists() {
         return dev;
     }
-    PathBuf::from("../pwa/dist")
+    let web = dir.join("data").join("web");
+    if let Err(e) = extract_embedded_web(&web) {
+        tracing::error!(error = %e, "解包内嵌前端失败");
+    }
+    web
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
