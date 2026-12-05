@@ -1,6 +1,6 @@
 // 桌面壳配置面板（只在桌面版 exe 里出现）
 // - 绑定方式：本机（仅 127.0.0.1）/ 局域网（0.0.0.0，手机等可访问）
-// - 监听端口：默认随机；局域网模式固定一个端口，手机才找得到
+// - 监听端口：默认固定（16801）；随机端口会换 origin，本地缓存会"消失"
 // - 反代密钥：局域网下是"邀请码"，只有本机能读到（服务端仅回环放行 /__desktop）
 // - 是否允许注册：关掉后 PWA 的注册入口会自动隐藏
 import { useEffect, useState } from 'react';
@@ -203,7 +203,7 @@ export default function DesktopPanel() {
             value={port}
             onChange={(e) => setPort(e.target.value.replace(/\D/g, ''))}
             inputMode="numeric"
-            placeholder="留空 = 随机"
+            placeholder="如 16801"
             className="min-w-0 flex-1 rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
           />
           <button
@@ -215,8 +215,9 @@ export default function DesktopPanel() {
           </button>
         </div>
         <p className="mt-1.5 text-[11px] leading-snug text-muted">
-          留空（或 0）= 随机端口，每次启动都不同，只在本机用时够用；局域网模式需要固定端口（填 0 会用
-          16801）。改端口后窗口会自动跳到新地址。
+          端口要固定：本地会话 / 后端 / 消息缓存都存在浏览器存储里，按「地址+端口」隔离，
+          <span className="text-unread">换端口就看不到之前的数据</span>
+          （填 0 = 每次启动随机端口，等于每次都是空库）。局域网模式必须固定端口。
         </p>
       </div>
 

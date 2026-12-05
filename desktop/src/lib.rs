@@ -2,7 +2,7 @@
 //
 // 设计要点：
 // - **同进程**：axum 服务与窗口跑在同一个进程里，不 spawn 子进程
-// - **绑定可切**：默认只监听回环（127.0.0.1:随机端口）；可在「我的」页切成 0.0.0.0，
+// - **绑定可切**：默认只监听回环（127.0.0.1:16801）；可在「我的」页切成 0.0.0.0，
 //   让局域网内的手机 / 其他电脑用这个 exe 提供的 PWA + 反代
 // - **窗口加载本机服务**：webview 打开 http://127.0.0.1:<port>，与 API 同源
 //   → 浏览器那套限制（混合内容 / CORS / PNA / 证书信任）全部不适用
@@ -50,8 +50,9 @@ impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
             bind: "loopback".to_string(),
-            // 0 = 随机端口（每次启动都变；只在本机用时不需要固定）
-            port: 0,
+            // 端口必须固定：浏览器的 localStorage / IndexedDB 按 origin（含端口）隔离，
+            // 换端口 = 换一份空存储，用户会以为"配置全丢了"
+            port: LAN_DEFAULT_PORT,
             proxy_token: random_token(),
             allow_register: true,
         }
