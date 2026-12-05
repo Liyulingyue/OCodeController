@@ -217,6 +217,20 @@ export default function ChatPage() {
     }
   }, [id]);
 
+  // 后端把失败写在消息里（info.error）→ 同步到会话状态（列表可见），
+  // 且只在"最后一条就是这条错误"时生效：用户发了新消息后自然解除
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== 'assistant' || !last.error) return;
+    const session = useSessions.getState().byId(id);
+    if (session?.lastError === last.error) return;
+    useSessions.getState().update(id, { lastError: last.error });
+    if (document.hidden) {
+      useSessions.getState().addUnread(id, true);
+      playChime();
+    }
+  }, [messages, id]);
+
   // 回复结束时用户没在看（页面在后台）→ 记未读 + 响一声
   // status/idle 两个事件可能连着来，2s 内只处理一次，避免未读 +2
   const lastNotifyRef = useRef(0);
@@ -570,8 +584,9 @@ export default function ChatPage() {
     useSessions.getState().update(id, { hasDraft: false });
     setSending(true);
     useSessions.getState().setWorking(id, true);
-    // 用户发言 → 更新列表排序键（lastUserMessageAt）
+    // 用户发言 → 更新列表排序键（lastUserMessageAt），并清掉上一次的错误标记
     useSessions.getState().markUserMessage(id);
+    useSessions.getState().update(id, { lastError: undefined });
     requestAnimationFrame(() => scrollToBottom(true));
 
     const controller = new AbortController();
@@ -626,6 +641,15 @@ export default function ChatPage() {
       if (!isMounted()) return;
       // AbortError 的类型在不同浏览器下可能是 DOMException 或普通 Error，按 name 判定更稳
       const aborted = Boolean(e && typeof e === 'object' && (e as { name?: string }).name === 'AbortError');
+      const errText = e instanceof Error ? e.message : String(e);
+      if (!aborted) {
+        // 失败要留痕：会话列表也标记出来，后台时顺便响一声
+        useSessions.getState().update(id, { lastError: errText });
+        if (document.hidden) {
+          useSessions.getState().addUnread(id, true);
+          playChime();
+        }
+      }
       setMessages((prev) => {
         const cleaned = prev.filter((m) => m.id !== loadingId);
         if (aborted) return cleaned;
@@ -633,7 +657,7 @@ export default function ChatPage() {
           id: localId('err'),
           role: 'assistant',
           timestamp: Date.now(),
-          error: e instanceof Error ? e.message : String(e),
+          error: errText,
         }];
       });
       if (aborted) {

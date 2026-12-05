@@ -19,11 +19,22 @@ export interface DisplayMessage {
   raw?: OpenCodeMessage;
 }
 
+/** 从后端消息里取出错误文案（provider/配额/网络等） */
+export function messageError(message: OpenCodeMessage): string | undefined {
+  const err = message.info.error;
+  if (!err) return undefined;
+  const data = err.data as { message?: string; statusCode?: number } | undefined;
+  return data?.message || err.name || '未知错误';
+}
+
 export function toDisplay(message: OpenCodeMessage): DisplayMessage {
+  const error = message.info.role === 'assistant' ? messageError(message) : undefined;
   return {
     id: message.info.id,
     role: message.info.role,
     timestamp: message.info.time?.created ?? Date.now(),
     raw: message,
+    // 后端把失败写在 info.error 里：必须带出来，否则刷新后错误就"消失"了
+    ...(error ? { error } : {}),
   };
 }

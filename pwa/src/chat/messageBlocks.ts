@@ -102,7 +102,11 @@ export function buildBlocks(message: OpenCodeMessage): RenderBlock[] {
   flushTools();
 
   if (message.info.error) {
-    blocks.push({ kind: 'text', content: `[错误: ${message.info.error.name}]` });
+    const data = message.info.error.data as { message?: string } | undefined;
+    blocks.push({
+      kind: 'text',
+      content: `[错误] ${data?.message || message.info.error.name || '未知错误'}`,
+    });
   }
   return blocks;
 }

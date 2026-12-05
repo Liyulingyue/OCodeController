@@ -136,7 +136,7 @@ export default function SessionsPage() {
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                {(s.isWorking || s.unreadCount > 0) && (
+                {(s.isWorking || s.unreadCount > 0 || s.lastError) && (
                   <span
                     className={`h-2 w-2 shrink-0 rounded-full ${
                       s.isWorking ? 'bg-working' : 'bg-unread'
@@ -144,14 +144,22 @@ export default function SessionsPage() {
                   />
                 )}
                 <span className="truncate text-[14px] font-medium">{s.title || '未命名会话'}</span>
+                {s.lastError && (
+                  <span className="shrink-0 rounded bg-unread/15 px-1.5 py-0.5 text-[10px] text-unread">
+                    出错
+                  </span>
+                )}
                 {s.hasDraft && (
                   <span className="shrink-0 rounded bg-line-light px-1.5 py-0.5 text-[10px] text-secondary">
                     草稿
                   </span>
                 )}
               </div>
-              <p className="mt-0.5 truncate text-[11px] text-secondary">
-                {backend?.notes || backend?.url || '（未绑定后端）'}
+              <p
+                className={`mt-0.5 truncate text-[11px] ${s.lastError ? 'text-unread' : 'text-secondary'}`}
+                title={s.lastError}
+              >
+                {s.lastError || backend?.notes || backend?.url || '（未绑定后端）'}
               </p>
             </div>
             {s.unreadCount > 0 && (

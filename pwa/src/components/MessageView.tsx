@@ -103,8 +103,14 @@ export default memo(function MessageView({
           思考中…
         </div>
       ) : message.error ? (
-        <div className="rounded-2xl border border-unread/30 bg-surface px-3.5 py-2.5 text-sm text-unread">
-          {message.error}
+        <div className="rounded-2xl border border-unread/30 bg-unread/5 px-3.5 py-3">
+          <div className="flex items-center gap-1.5 text-[12px] font-medium text-unread">
+            <span aria-hidden>⚠</span>
+            回复失败
+          </div>
+          <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-secondary">
+            {message.error}
+          </p>
         </div>
       ) : message.streamText !== undefined || message.streamReasoning !== undefined ? (
         <div className="w-full">

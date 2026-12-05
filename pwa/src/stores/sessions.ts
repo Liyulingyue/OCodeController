@@ -24,6 +24,8 @@ export interface SessionMeta {
   isWorking: boolean;
   /** 未读数（离开会话期间收到回复）→ 红点 + 计数 */
   unreadCount: number;
+  /** 最近一次失败的文案（后端配额/网络等）→ 列表里显性标记，发新消息后清除 */
+  lastError?: string;
   hasDraft?: boolean;
 }
 
