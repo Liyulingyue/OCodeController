@@ -17,6 +17,7 @@ import { useSessions } from '../stores/sessions';
 import { useSettings } from '../stores/settings';
 import { appendMessages, loadDraft, loadMessages, saveDraft } from '../db/store';
 import { newId } from '../id';
+import { playChime } from '../notify';
 
 interface PendingPermission {
   requestId: string;
@@ -216,6 +217,18 @@ export default function ChatPage() {
     }
   }, [id]);
 
+  // 回复结束时用户没在看（页面在后台）→ 记未读 + 响一声
+  // status/idle 两个事件可能连着来，2s 内只处理一次，避免未读 +2
+  const lastNotifyRef = useRef(0);
+  const notifyIfAway = useCallback(() => {
+    if (!document.hidden) return;
+    const now = Date.now();
+    if (now - lastNotifyRef.current < 2000) return;
+    lastNotifyRef.current = now;
+    useSessions.getState().addUnread(id, true);
+    playChime();
+  }, [id]);
+
   const handleSseEvent = useCallback(
     (event: AppSseEvent) => {
       const session = useSessions.getState().sessions.find((x) => x.id === id);
@@ -227,11 +240,15 @@ export default function ChatPage() {
           break;
         case 'status':
           useSessions.getState().setWorking(id, event.working);
-          if (!event.working) finalizeStreaming();
+          if (!event.working) {
+            finalizeStreaming();
+            notifyIfAway();
+          }
           break;
         case 'idle':
           useSessions.getState().setWorking(id, false);
           finalizeStreaming();
+          notifyIfAway();
           break;
         case 'permission':
           receivePermission(event);
@@ -290,7 +307,7 @@ export default function ChatPage() {
           break;
       }
     },
-    [id, finalizeStreaming, receivePermission, resyncMessages],
+    [id, finalizeStreaming, receivePermission, resyncMessages, notifyIfAway],
   );
 
   useEffect(() => {
@@ -358,6 +375,12 @@ export default function ChatPage() {
     useSessions.getState().setActive(id);
     appliedModelRef.current = meta.preferredModel || undefined;
 
+    // 从后台切回来且还停在这个会话 → 未读清零（离开期间记的那条）
+    const onVisible = () => {
+      if (!document.hidden) useSessions.getState().clearUnread(id);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
     // 尚无远程会话时立即创建：SSE 只能在会话存在后订阅，
     // 若等到首次发送才创建，会错过生成过程的流式增量（只剩阻塞等待）。
     if (!meta.remoteSessionId) {
@@ -391,6 +414,7 @@ export default function ChatPage() {
 
     return () => {
       mountedRef.current = false;
+      document.removeEventListener('visibilitychange', onVisible);
       useSessions.getState().clearActive(id);
       // 注意：这里不中止发送请求。服务端会继续生成，完成后由 sendPrompt 拉取权威消息，
       // 并给会话累加未读数（切页不再丢回复）。只有用户点"停止"才真正 abort。
@@ -573,6 +597,7 @@ export default function ChatPage() {
       if (!isMounted()) {
         useSessions.getState().addUnread(id);
         useSessions.getState().touch(id);
+        playChime();
         return;
       }
 

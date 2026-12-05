@@ -40,7 +40,9 @@ interface SessionsState {
   setActive: (id: string) => void;   // 页面挂载
   clearActive: (id: string) => void; // 页面卸载（仅当仍是自己才清）
   setWorking: (id: string, working: boolean) => void;
-  addUnread: (id: string) => void;
+  /** force=true：即使正看着这个会话也记未读（例如页面在后台） */
+  addUnread: (id: string, force?: boolean) => void;
+  clearUnread: (id: string) => void;
   /** 用户发言 → 更新排序键（列表按它排序） */
   markUserMessage: (id: string) => void;
   /** 置顶 / 取消置顶 */
@@ -126,12 +128,17 @@ export const useSessions = create<SessionsState>()(
         }
       },
 
-      addUnread: (id) => {
+      addUnread: (id, force = false) => {
         const state = get();
-        // 用户正在看这个会话 → 不加未读
-        if (state.activeSessionId === id) return;
+        // 用户正在看这个会话（且页面在前台）→ 不加未读
+        if (!force && state.activeSessionId === id) return;
         const session = state.sessions.find((s) => s.id === id);
         if (session) state.update(id, { unreadCount: session.unreadCount + 1 });
+      },
+
+      clearUnread: (id) => {
+        const session = get().sessions.find((s) => s.id === id);
+        if (session && session.unreadCount !== 0) get().update(id, { unreadCount: 0 });
       },
 
       markUserMessage: (id) => {
