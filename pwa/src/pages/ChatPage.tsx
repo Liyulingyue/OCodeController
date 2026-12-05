@@ -18,6 +18,7 @@ import { useSettings } from '../stores/settings';
 import { appendMessages, loadDraft, loadMessages, saveDraft } from '../db/store';
 import { newId } from '../id';
 import { playChime } from '../notify';
+import { ModelPicker } from './SessionFormPage';
 
 interface PendingPermission {
   requestId: string;
@@ -59,6 +60,8 @@ export default function ChatPage() {
   const [showScrollDown, setShowScrollDown] = useState(false);
   /** 正在重新拉取历史消息 */
   const [refreshing, setRefreshing] = useState(false);
+  /** 输入框下方的模型切换面板 */
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
 
   const sseRef = useRef<SseConnection | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -874,7 +877,30 @@ export default function ChatPage() {
             {sending ? '停止' : '发送'}
           </button>
         </div>
+
+        {/* 模型切换 + 当前模型：放在输入区左下角，点开即换（下次发送生效） */}
+        <div className="content-col mt-1.5 flex items-center">
+          <button
+            onClick={() => setModelPickerOpen(true)}
+            className="flex max-w-[70%] items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] text-secondary transition-colors hover:border-accent/40 hover:text-accent"
+            title="切换模型"
+          >
+            <span className="truncate">{meta.preferredModel?.split('/').pop() || '默认模型'}</span>
+            <span aria-hidden className="text-[10px]">▾</span>
+          </button>
+        </div>
       </div>
+
+      <ModelPicker
+        backendUrl={backend.url}
+        username={backend.username}
+        authToken={backend.authToken}
+        directory={meta.directory}
+        open={modelPickerOpen}
+        onClose={() => setModelPickerOpen(false)}
+        value={meta.preferredModel || ''}
+        onSelect={(m) => useSessions.getState().update(id, { preferredModel: m || undefined })}
+      />
     </div>
   );
 }

@@ -112,7 +112,7 @@ function PathAutocomplete(props: {
 
 // ---- 模型选择 ----
 
-function ModelPicker(props: {
+export function ModelPicker(props: {
   backendUrl: string;
   username: string;
   authToken: string;
