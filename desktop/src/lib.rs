@@ -178,12 +178,23 @@ struct DesktopCtl {
     tx: watch::Sender<DesktopConfig>,
     cfg_path: PathBuf,
     info: Arc<RwLock<DesktopInfo>>,
+    /// 前端 localStorage 的镜像（key → 原始值），落盘在 exe 同级 data/pwa-state.json。
+    /// 浏览器存储按 origin（含端口）隔离，端口一变就"丢"数据 —— 这里做一份权威副本。
+    state: Arc<RwLock<std::collections::BTreeMap<String, String>>>,
+    state_path: PathBuf,
 }
 
 impl DesktopCtl {
     async fn info(&self) -> DesktopInfo {
         self.info.read().await.clone()
     }
+}
+
+/// PUT /__state 的请求体；value 为 null 表示删除该键
+#[derive(Deserialize)]
+struct StatePut {
+    key: String,
+    value: Option<String>,
 }
 
 /// 仅回环来源可访问：局域网设备不能读密钥、不能改配置
@@ -251,10 +262,50 @@ async fn desktop_post(
     .into_response()
 }
 
+/// GET /__state：返回 localStorage 镜像（仅回环可读）
+async fn state_get(
+    Extension(ctl): Extension<Arc<DesktopCtl>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !is_loopback(peer) {
+        return (StatusCode::FORBIDDEN, "仅本机可访问桌面状态").into_response();
+    }
+    let map = ctl.state.read().await.clone();
+    Json(map).into_response()
+}
+
+/// PUT /__state：写入/删除一个键，立即落盘
+async fn state_put(
+    Extension(ctl): Extension<Arc<DesktopCtl>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<StatePut>,
+) -> Response {
+    if !is_loopback(peer) {
+        return (StatusCode::FORBIDDEN, "仅本机可修改桌面状态").into_response();
+    }
+    {
+        let mut map = ctl.state.write().await;
+        match body.value {
+            Some(v) => {
+                map.insert(body.key, v);
+            }
+            None => {
+                map.remove(&body.key);
+            }
+        }
+        let json = serde_json::to_string(&*map).unwrap_or_else(|_| "{}".into());
+        if let Err(e) = std::fs::write(&ctl.state_path, json) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("保存状态失败：{e}")).into_response();
+        }
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
 /// 桌面专属路由（合并到服务端路由之上）
 fn desktop_router(ctl: Arc<DesktopCtl>) -> Router {
     Router::new()
         .route("/__desktop", get(desktop_get).post(desktop_post))
+        .route("/__state", get(state_get).put(state_put))
         .layer(axum::Extension(ctl))
 }
 
@@ -271,7 +322,12 @@ fn bootstrap_script(info: &DesktopInfo) -> String {
         "lanUrls": info.lan_urls,
     });
     format!(
-        "window.__OC_DESKTOP__ = true; window.__OC_DESKTOP_INFO__ = {payload};"
+        "window.__OC_DESKTOP__ = true; window.__OC_DESKTOP_INFO__ = {payload};\
+         (function(){{try{{\
+var x=new XMLHttpRequest();x.open('GET','/__state',false);x.send(null);\
+if(x.status===200){{var m=JSON.parse(x.responseText);for(var k in m){{\
+if(Object.prototype.hasOwnProperty.call(m,k)&&localStorage.getItem(k)!==m[k])localStorage.setItem(k,m[k]);}}}}\
+}}catch(e){{}}}})();"
     )
 }
 
@@ -447,10 +503,17 @@ pub fn run() {
                     local_url: String::new(),
                     lan_urls: Vec::new(),
                 }));
+                let state_path = exe_dir().join("data").join("pwa-state.json");
+                let state: std::collections::BTreeMap<String, String> = std::fs::read_to_string(&state_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default();
                 let ctl = Arc::new(DesktopCtl {
                     tx,
                     cfg_path: config_path(),
                     info,
+                    state: Arc::new(RwLock::new(state)),
+                    state_path,
                 });
 
                 // 数据与 HTTP 客户端

@@ -5,6 +5,7 @@ import './index.css';
 import App from './App';
 import { setAccountToken, setProxyMode, setProxyRoot, setProxyToken } from './api/transport';
 import { fetchDesktopSecret } from './api/desktop';
+import { installDesktopStateSync } from './desktopSync';
 import { startAutoSync } from './api/sync';
 import { useAuth } from './stores/auth';
 import { applyTheme, isDesktop, useSettings } from './stores/settings';
@@ -51,6 +52,9 @@ if (isDesktop()) {
     syncTransport();
   });
 }
+
+// 桌面版：把本地状态镜像到 exe 同级 data/（换端口不再丢数据）
+installDesktopStateSync();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
