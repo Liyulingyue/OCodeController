@@ -830,6 +830,25 @@ export default function ChatPage() {
         </div>
       </Sheet>
 
+      {/* 上次请求失败（刷新后错误气泡没了，这条留痕兜底；发新消息自动清） */}
+      {meta?.lastError && !messages.some((m) => m.error) && (
+        <div className="pb-safe bg-subtle px-3 pt-2">
+          <div className="content-col flex items-start gap-2 rounded-xl border border-unread/30 bg-unread/5 px-3 py-2">
+            <span aria-hidden className="text-[13px] text-unread">⚠</span>
+            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-secondary">
+              <span className="text-unread">上次请求失败：</span>
+              {meta.lastError}
+            </p>
+            <button
+              onClick={() => useSessions.getState().update(id, { lastError: undefined })}
+              className="shrink-0 text-[11px] text-muted transition-colors hover:text-accent"
+            >
+              知道了
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 输入区：整块卡片，聚焦时描边强调色 */}
       <div className="pb-safe bg-subtle px-3 pb-3 pt-2">
         <div className="content-col flex items-end gap-2 rounded-[22px] border border-line bg-surface p-1.5 pl-3 transition-colors focus-within:border-accent/60">
