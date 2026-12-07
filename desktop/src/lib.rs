@@ -50,9 +50,9 @@ impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
             bind: "loopback".to_string(),
-            // 默认固定端口：局域网模式必须固定（别人要找得到）；
-            // 本机模式填 0 也能跑（状态已存 data/，换端口不丢配置），只是地址每次都变
-            port: LAN_DEFAULT_PORT,
+            // 仅本机：端口随机（状态已存 data/，换端口不丢配置；随机还能避开端口占用）。
+            // 局域网：listen_addr() 会把 0 兜底成 LAN_DEFAULT_PORT（固定，别人才找得到）
+            port: 0,
             proxy_token: random_token(),
             allow_register: true,
         }

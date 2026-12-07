@@ -203,7 +203,7 @@ export default function DesktopPanel() {
             value={port}
             onChange={(e) => setPort(e.target.value.replace(/\D/g, ''))}
             inputMode="numeric"
-            placeholder="如 16801"
+            placeholder="留空 = 随机端口"
             className="min-w-0 flex-1 rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-accent"
           />
           <button
@@ -215,9 +215,10 @@ export default function DesktopPanel() {
           </button>
         </div>
         <p className="mt-1.5 text-[11px] leading-snug text-muted">
-          改端口只是改访问地址：会话 / 后端 / 设置都存在 exe 同级
+          仅本机默认随机端口（每次启动不同，避开端口占用）；切到局域网会自动填 16801 ——
+          别人得找得到你。会话 / 后端 / 设置都存在 exe 同级
           <code className="mx-0.5 rounded bg-line-light px-1">data/</code>
-          里，换端口不会丢。只有消息缓存按地址隔离，重开后会自动重新拉取。局域网模式需要固定端口，别人才找得到。
+          里，换端口不会丢；只有消息缓存按地址隔离，重开后自动重新拉取。
         </p>
       </div>
 
