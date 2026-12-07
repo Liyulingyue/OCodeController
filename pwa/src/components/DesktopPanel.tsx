@@ -1,8 +1,8 @@
 // 桌面壳配置面板（只在桌面版 exe 里出现）
 // - 绑定方式：本机（仅 127.0.0.1）/ 局域网（0.0.0.0，手机等可访问）
-// - 监听端口：默认固定（16801）；随机端口会换 origin，本地缓存会"消失"
+// - 监听端口：默认固定（16801）；状态已存到 exe 同级 data/，换端口不会丢配置
 // - 反代密钥：局域网下是"邀请码"，只有本机能读到（服务端仅回环放行 /__desktop）
-// - 是否允许注册：关掉后 PWA 的注册入口会自动隐藏
+// - 是否允许注册：仅局域网模式有意义（账户库在本机时，外人根本访问不到）
 import { useEffect, useState } from 'react';
 import SegmentedControl from './SegmentedControl';
 import {
@@ -215,16 +215,20 @@ export default function DesktopPanel() {
           </button>
         </div>
         <p className="mt-1.5 text-[11px] leading-snug text-muted">
-          端口要固定：本地会话 / 后端 / 消息缓存都存在浏览器存储里，按「地址+端口」隔离，
-          <span className="text-unread">换端口就看不到之前的数据</span>
-          （填 0 = 每次启动随机端口，等于每次都是空库）。局域网模式必须固定端口。
+          改端口只是改访问地址：会话 / 后端 / 设置都存在 exe 同级
+          <code className="mx-0.5 rounded bg-line-light px-1">data/</code>
+          里，换端口不会丢。只有消息缓存按地址隔离，重开后会自动重新拉取。局域网模式需要固定端口，别人才找得到。
         </p>
       </div>
 
-      {/* 允许注册 */}
+      {/* 允许注册：仅本机时账户库就在本机，没有"别人"；局域网模式才有意义 */}
       <Toggle
         label="允许注册"
-        hint="关掉后别人不能自助注册（已注册的账号照常登录）；PWA 的注册入口会自动隐藏。"
+        hint={
+          info.bind === 'lan'
+            ? '关掉后局域网里的其他人不能自助注册（已注册的账号照常登录）；PWA 的注册入口会自动隐藏。'
+            : '仅本机模式：账户库就在这台机器的 data/ocode.db，注册只影响本机，局域网设备访问不到。切到局域网模式后这一项才有意义。'
+        }
         checked={info.allowRegister}
         onChange={(v) => void apply({ allowRegister: v })}
       />

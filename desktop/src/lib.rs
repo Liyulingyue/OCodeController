@@ -50,8 +50,8 @@ impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
             bind: "loopback".to_string(),
-            // 端口必须固定：浏览器的 localStorage / IndexedDB 按 origin（含端口）隔离，
-            // 换端口 = 换一份空存储，用户会以为"配置全丢了"
+            // 默认固定端口：局域网模式必须固定（别人要找得到）；
+            // 本机模式填 0 也能跑（状态已存 data/，换端口不丢配置），只是地址每次都变
             port: LAN_DEFAULT_PORT,
             proxy_token: random_token(),
             allow_register: true,
