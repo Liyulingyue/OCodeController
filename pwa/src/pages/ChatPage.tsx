@@ -61,6 +61,7 @@ export default function ChatPage() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [permission, setPermission] = useState<PendingPermission | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
+  const sseConnectedRef = useRef(false);
   /** 是否显示「回到底部」按钮（用户上滑离开底部时出现） */
   const [showScrollDown, setShowScrollDown] = useState(false);
   /** 正在重新拉取历史消息 */
@@ -336,7 +337,10 @@ export default function ChatPage() {
     if (!remoteId || !backend) return;
     const handlers: SseHandlers = {
       onEvent: handleSseEvent,
-      onStatusChange: setSseConnected,
+      onStatusChange: (v: boolean) => {
+        sseConnectedRef.current = v;
+        setSseConnected(v);
+      },
     };
     // connectEventStream 需要先探测协议（异步）；卸载时若尚未建立则直接关闭
     let stale = false;
@@ -601,6 +605,7 @@ export default function ChatPage() {
     const controller = new AbortController();
     abortRef.current = controller;
     const isMounted = () => mountedRef.current;
+    let failed = false;
 
     try {
       // v2 会话级模型：变更时先同步（v1 空操作，模型随消息发送）
@@ -652,6 +657,7 @@ export default function ChatPage() {
       const aborted = Boolean(e && typeof e === 'object' && (e as { name?: string }).name === 'AbortError');
       const errText = e instanceof Error ? e.message : String(e);
       if (!aborted) {
+        failed = true;
         // 失败要留痕：会话列表也标记出来，后台时顺便响一声
         useSessions.getState().update(id, { lastError: errText });
         if (document.hidden) {
@@ -684,7 +690,10 @@ export default function ChatPage() {
         setSending(false);
         scrollToBottom(true);
       }
-      useSessions.getState().setWorking(id, false);
+      // 请求失败但 SSE 还在线时，服务端可能仍在跑（后台 shell 等）→ 交给 SSE 的 status 事件
+      if (!failed || !sseConnectedRef.current) {
+        useSessions.getState().setWorking(id, false);
+      }
       // 服务端队列由服务端驱动；只有 v1 的本地排队需要客户端续发
       const next = queuedRef.current;
       if (next && !next.serverId) {
@@ -729,12 +738,18 @@ export default function ChatPage() {
     };
   }, [queued, id, reloadHistory]);
 
+  /** 会话是否在跑：本地发送中，或服务端 SSE 报的 working（后台 shell 等也算） */
+  const sessionWorking = Boolean(meta?.isWorking);
+  const busy = sending || sessionWorking;
+
   /** 发送入口：空闲直接发；生成中优先排到服务端 inbox（v1 退化为本地排队） */
   const handleSend = useCallback(
     (override?: string) => {
       const text = (override ?? input).trim();
       if (!text) return;
-      if (!sendingRef.current) {
+      const working =
+        sendingRef.current || Boolean(useSessions.getState().byId(id)?.isWorking);
+      if (!working) {
         void sendText(text);
         return;
       }
@@ -974,7 +989,7 @@ export default function ChatPage() {
             placeholder="发送指令…"
             className="max-h-32 min-h-[28px] flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-7 outline-none placeholder:text-muted"
           />
-          {sending ? (
+          {busy ? (
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 onClick={() => void handleStop()}
