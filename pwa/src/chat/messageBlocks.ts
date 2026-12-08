@@ -26,6 +26,41 @@ export type RenderBlock =
   | { kind: 'thought'; content: string }
   | { kind: 'tools'; items: ToolEntry[] };
 
+/** 有些模型（或网关）把思考过程写进正文：<think>…</think> / <thinking>…</thinking> */
+const THINK_RE = /<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>|$)/gi;
+
+export interface TextSegment {
+  kind: 'text' | 'thought';
+  content: string;
+}
+
+/**
+ * 把一段正文按 think 标签拆成「正文 / 思考」片段。
+ * 流式过程中标签可能还没闭合 → 未闭合部分按思考处理，避免闪成正文。
+ */
+export function splitThink(text: string): TextSegment[] {
+  if (!/<think/i.test(text)) {
+    // 没有开启标签：清掉可能残留的 </think>，保持正文原样
+    const stripped = text.replace(/<\/think(?:ing)?>/gi, '');
+    return stripped.trim() ? [{ kind: 'text', content: stripped }] : [];
+  }
+  const out: TextSegment[] = [];
+  let last = 0;
+  THINK_RE.lastIndex = 0;
+  for (let m = THINK_RE.exec(text); m; m = THINK_RE.exec(text)) {
+    const before = text.slice(last, m.index);
+    if (before.trim()) out.push({ kind: 'text', content: before });
+    if (m[1].trim()) out.push({ kind: 'thought', content: m[1] });
+    last = m.index + m[0].length;
+  }
+  const rest = text.slice(last);
+  if (rest.trim()) out.push({ kind: 'text', content: rest });
+  // 兜底：清掉孤立的闭合/开启标签
+  return out
+    .map((s) => ({ ...s, content: s.content.replace(/<\/?think(?:ing)?>/gi, '') }))
+    .filter((s) => s.content.trim());
+}
+
 function partToTool(part: OpenCodeMessagePart): ToolEntry {
   const st = part.state;
   const isFile = part.type === 'file';
@@ -63,7 +98,18 @@ export function buildBlocks(message: OpenCodeMessage): RenderBlock[] {
   for (const part of message.parts) {
     switch (part.type) {
       case 'text':
-        if (part.text) textBuf.push(part.text);
+        if (part.text) {
+          // 正文里可能混着 <think>…</think>：拆成思考块 + 正文，别把标签漏给用户
+          for (const seg of splitThink(part.text)) {
+            if (seg.kind === 'thought') {
+              flushText();
+              flushTools();
+              blocks.push({ kind: 'thought', content: seg.content });
+            } else {
+              textBuf.push(seg.content);
+            }
+          }
+        }
         break;
       case 'reasoning':
         flushText();
@@ -114,8 +160,10 @@ export function buildBlocks(message: OpenCodeMessage): RenderBlock[] {
 export function plainText(message: OpenCodeMessage): string {
   return message.parts
     .filter((p) => p.type === 'text')
-    .map((p) => p.text || '')
-    .join('\n');
+    // 复制/「再问」时不要把思考标签带进去
+    .map((p) => (p.text || '').replace(THINK_RE, ''))
+    .join('\n')
+    .trim();
 }
 
 export function modelLabel(message: OpenCodeMessage): string | undefined {

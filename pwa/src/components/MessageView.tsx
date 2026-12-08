@@ -4,7 +4,7 @@
 // - 操作行（时间戳 / 信息 / 复制 / 再问）：桌面 hover 才显形，触屏常驻
 import { memo, useState } from 'react';
 import type { DisplayMessage } from '../chat/display';
-import { buildBlocks, plainText } from '../chat/messageBlocks';
+import { buildBlocks, plainText, splitThink } from '../chat/messageBlocks';
 import MarkdownView from './MarkdownView';
 import ToolCard from './ToolCard';
 import { useSettings } from '../stores/settings';
@@ -127,9 +127,14 @@ export default memo(function MessageView({
               </div>
             </div>
           )}
-          {message.streamText && (
-            <MarkdownView content={message.streamText} enabled={enableMarkdown} />
-          )}
+          {message.streamText &&
+            splitThink(message.streamText).map((seg, i) =>
+              seg.kind === 'thought' ? (
+                <ThoughtCard key={`t${i}`} content={seg.content} />
+              ) : (
+                <MarkdownView key={`m${i}`} content={seg.content} enabled={enableMarkdown} />
+              ),
+            )}
           <span className="mt-0.5 inline-block h-4 w-0.5 animate-pulse bg-accent" />
         </div>
       ) : (
