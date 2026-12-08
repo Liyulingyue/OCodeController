@@ -51,6 +51,11 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  /** 生成中排队待发的消息（一次只排一条） */
+  const [queued, setQueued] = useState('');
+  const queuedRef = useRef('');
+  /** sending 的同步镜像：避免 setState 延迟导致重复发送 */
+  const sendingRef = useRef(false);
   const [streaming, setStreaming] = useState<{ messageId: string; content: string; reasoning: string } | null>(null);
   const [historyCursor, setHistoryCursor] = useState('');
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -539,11 +544,11 @@ export default function ChatPage() {
 
   // ---- 发送 ----
 
-  const handleSend = useCallback(async () => {
-    const text = input.trim();
+  const sendText = useCallback(async (text: string) => {
     const session = useSessions.getState().sessions.find((x) => x.id === id);
     const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
-    if (!text || !session || !be || sending) return;
+    if (!text || !session || !be) return;
+    sendingRef.current = true;
 
     let rid = session.remoteSessionId ?? '';
     if (!rid && creatingRef.current) {
@@ -565,6 +570,7 @@ export default function ChatPage() {
           timestamp: Date.now(),
           error: `创建后端会话失败：${e instanceof Error ? e.message : String(e)}`,
         });
+        sendingRef.current = false;
         return;
       }
     }
@@ -673,13 +679,45 @@ export default function ChatPage() {
       }
     } finally {
       abortRef.current = null;
+      sendingRef.current = false;
       if (isMounted()) {
         setSending(false);
         scrollToBottom(true);
       }
       useSessions.getState().setWorking(id, false);
+      // 生成期间用户排了队 → 这一轮结束立刻发下一条
+      const next = queuedRef.current;
+      if (next) {
+        queuedRef.current = '';
+        setQueued('');
+        setTimeout(() => void sendRef.current(next), 0);
+      }
     }
-  }, [id, input, sending, appendDisplay, scrollToBottom]);
+  }, [id, appendDisplay, scrollToBottom]);
+
+  // 自引用（队列排空时调用），避免 useCallback 依赖环
+  const sendRef = useRef(sendText);
+  useEffect(() => {
+    sendRef.current = sendText;
+  }, [sendText]);
+
+  /** 发送入口：生成中则排队，空闲则直接发 */
+  const handleSend = useCallback(
+    (override?: string) => {
+      const text = (override ?? input).trim();
+      if (!text) return;
+      if (sendingRef.current) {
+        queuedRef.current = text;
+        setQueued(text);
+        setInput('');
+        void saveDraft(id, '');
+        useSessions.getState().update(id, { hasDraft: false });
+        return;
+      }
+      void sendText(text);
+    },
+    [id, input, sendText],
+  );
 
   // ---- 停止 ----
 
@@ -854,6 +892,21 @@ export default function ChatPage() {
 
       {/* 输入区：整块卡片，聚焦时描边强调色 */}
       <div className="pb-safe bg-subtle px-3 pb-3 pt-2">
+        {queued && (
+          <div className="content-col mb-1.5 flex items-center gap-2 rounded-lg bg-accent/5 px-2.5 py-1.5 text-[11px]">
+            <span className="shrink-0 font-medium text-accent">排队中</span>
+            <span className="min-w-0 flex-1 truncate text-secondary">{queued}</span>
+            <button
+              onClick={() => {
+                queuedRef.current = '';
+                setQueued('');
+              }}
+              className="shrink-0 text-muted transition-colors hover:text-accent"
+            >
+              取消
+            </button>
+          </div>
+        )}
         <div className="content-col flex items-end gap-2 rounded-[22px] border border-line bg-surface p-1.5 pl-3 transition-colors focus-within:border-accent/60">
           <textarea
             ref={inputRef}
@@ -869,13 +922,32 @@ export default function ChatPage() {
             placeholder="发送指令…"
             className="max-h-32 min-h-[28px] flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-7 outline-none placeholder:text-muted"
           />
-          <button
-            onClick={() => (sending ? void handleStop() : void handleSend())}
-            disabled={!sending && !input.trim()}
-            className="h-9 shrink-0 rounded-full bg-accent px-4 text-sm font-medium text-white transition-opacity disabled:opacity-40"
-          >
-            {sending ? '停止' : '发送'}
-          </button>
+          {sending ? (
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                onClick={() => void handleStop()}
+                className="h-9 rounded-full border border-line px-3 text-sm text-secondary transition-colors hover:text-primary"
+              >
+                停止
+              </button>
+              <button
+                onClick={() => handleSend()}
+                disabled={!input.trim()}
+                title="排队，本轮结束后自动发送"
+                className="h-9 rounded-full bg-accent px-4 text-sm font-medium text-white transition-opacity disabled:opacity-40"
+              >
+                发送
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => handleSend()}
+              disabled={!input.trim()}
+              className="h-9 shrink-0 rounded-full bg-accent px-4 text-sm font-medium text-white transition-opacity disabled:opacity-40"
+            >
+              发送
+            </button>
+          )}
         </div>
 
         {/* 模型切换 + 当前模型：放在输入区左下角，点开即换（下次发送生效） */}

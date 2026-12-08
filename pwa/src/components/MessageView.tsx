@@ -130,7 +130,23 @@ export default memo(function MessageView({
           {message.streamText &&
             splitThink(message.streamText).map((seg, i) =>
               seg.kind === 'thought' ? (
-                <ThoughtCard key={`t${i}`} content={seg.content} />
+                seg.closed ? (
+                  // 这一块说完了 → 折叠
+                  <ThoughtCard key={`t${i}`} content={seg.content} />
+                ) : (
+                  // 还在说 → 展开给用户看
+                  <div key={`t${i}`} className="my-2 overflow-hidden rounded-2xl bg-reasoning">
+                    <div className="flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-secondary">
+                      <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                      思考中…
+                    </div>
+                    <div className="max-h-[50vh] overflow-y-auto border-t border-line-light px-3.5 py-3">
+                      <pre className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-secondary">
+                        {seg.content}
+                      </pre>
+                    </div>
+                  </div>
+                )
               ) : (
                 <MarkdownView key={`m${i}`} content={seg.content} enabled={enableMarkdown} />
               ),

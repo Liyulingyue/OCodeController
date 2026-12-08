@@ -32,6 +32,8 @@ const THINK_RE = /<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>|$)/gi;
 export interface TextSegment {
   kind: 'text' | 'thought';
   content: string;
+  /** 仅 thought 有意义：true = 已经见到 </think>（这一块说完了） */
+  closed?: boolean;
 }
 
 /**
@@ -50,7 +52,13 @@ export function splitThink(text: string): TextSegment[] {
   for (let m = THINK_RE.exec(text); m; m = THINK_RE.exec(text)) {
     const before = text.slice(last, m.index);
     if (before.trim()) out.push({ kind: 'text', content: before });
-    if (m[1].trim()) out.push({ kind: 'thought', content: m[1] });
+    if (m[1].trim()) {
+      out.push({
+        kind: 'thought',
+        content: m[1],
+        closed: /<\/think(?:ing)?>$/i.test(m[0]),
+      });
+    }
     last = m.index + m[0].length;
   }
   const rest = text.slice(last);
