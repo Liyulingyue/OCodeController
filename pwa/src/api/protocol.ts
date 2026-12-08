@@ -82,6 +82,24 @@ export interface ProtocolClient {
     signal?: AbortSignal,
   ): Promise<OpenCodeMessage[]>;
   abort(backend: BackendRef, directory: string, sessionId: string): Promise<void>;
+  /**
+   * 会话正在生成时，把消息排到服务端 inbox（delivery=queue），
+   * 本轮结束后由服务端自动开始下一轮。v1 无此能力 → 抛错。
+   */
+  enqueuePrompt(
+    backend: BackendRef,
+    directory: string,
+    sessionId: string,
+    text: string,
+  ): Promise<{ id: string }>;
+  /** 取消还没投递的排队项。v1 空操作 */
+  cancelQueued(backend: BackendRef, directory: string, sessionId: string, inboxId: string): Promise<void>;
+  /** 当前未投递的排队项（v1 返回空数组） */
+  listInbox(
+    backend: BackendRef,
+    directory: string,
+    sessionId: string,
+  ): Promise<Array<{ id: string; text: string }>>;
   /** 会话待审批列表（归一化）；v1 无对应端点时返回 [] */
   listPendingPermissions(
     backend: BackendRef,

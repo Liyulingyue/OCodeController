@@ -78,6 +78,28 @@ export const opencodeApi = {
     return client(backend).then((c) => c.abort(backend, directory, sessionId));
   },
 
+  /** 会话忙时排队发送（服务端 inbox）；v1 会抛错，调用方需兜底 */
+  enqueuePrompt(
+    backend: BackendRef,
+    directory: string,
+    sessionId: string,
+    text: string,
+  ): Promise<{ id: string }> {
+    return client(backend).then((c) => c.enqueuePrompt(backend, directory, sessionId, text));
+  },
+
+  cancelQueued(backend: BackendRef, directory: string, sessionId: string, inboxId: string): Promise<void> {
+    return client(backend).then((c) => c.cancelQueued(backend, directory, sessionId, inboxId));
+  },
+
+  listInbox(
+    backend: BackendRef,
+    directory: string,
+    sessionId: string,
+  ): Promise<Array<{ id: string; text: string }>> {
+    return client(backend).then((c) => c.listInbox(backend, directory, sessionId));
+  },
+
   listPendingPermissions(backend: BackendRef, directory: string, sessionId: string): Promise<PermissionRequest[]> {
     return client(backend).then((c) => c.listPendingPermissions(backend, directory, sessionId));
   },

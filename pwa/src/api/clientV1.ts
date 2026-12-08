@@ -148,6 +148,18 @@ export const clientV1: ProtocolClient = {
     await v1Fetch(backend, withDir(`/session/${encodeURIComponent(sessionId)}/abort`, directory), { method: 'POST' });
   },
 
+  async enqueuePrompt(): Promise<{ id: string }> {
+    throw new Error('该后端（v1 协议）不支持服务端排队');
+  },
+
+  async cancelQueued(): Promise<void> {
+    /* v1 无 inbox */
+  },
+
+  async listInbox(): Promise<Array<{ id: string; text: string }>> {
+    return [];
+  },
+
   async listPendingPermissions(): Promise<PermissionRequest[]> {
     return []; // v1 无待审批列表端点，审批请求 ID 由 SSE 事件直接携带
   },

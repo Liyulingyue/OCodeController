@@ -374,6 +374,42 @@ export const clientV2: ProtocolClient = {
     await res.json().catch(() => undefined); // {interrupted: boolean}
   },
 
+  async enqueuePrompt(backend, _directory, sessionId, text): Promise<{ id: string }> {
+    // 服务端 inbox：delivery=queue → 本轮结束后自动开始下一轮（不阻塞）
+    const res = await v2Fetch(
+      backend,
+      `/api/session/${encodeURIComponent(sessionId)}/prompt`,
+      { method: 'POST', body: JSON.stringify({ text, delivery: 'queue' }) },
+      30000,
+    );
+    const env = (await res.json()) as { data?: { id?: string } };
+    return { id: env.data?.id ?? '' };
+  },
+
+  async cancelQueued(backend, _directory, sessionId, inboxId): Promise<void> {
+    await v2Fetch(
+      backend,
+      `/api/session/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(inboxId)}`,
+      { method: 'DELETE' },
+      15000,
+    );
+  },
+
+  async listInbox(backend, _directory, sessionId): Promise<Array<{ id: string; text: string }>> {
+    const res = await v2Fetch(
+      backend,
+      `/api/session/${encodeURIComponent(sessionId)}/inbox`,
+      {},
+      15000,
+    );
+    const env = (await res.json()) as {
+      data?: Array<{ id?: string; type?: string; payload?: { text?: string } }>;
+    };
+    return (env.data ?? [])
+      .filter((i) => i.type === 'user')
+      .map((i) => ({ id: i.id ?? '', text: i.payload?.text ?? '' }));
+  },
+
   async listPendingPermissions(backend, _directory, sessionId): Promise<PermissionRequest[]> {
     const res = await v2Fetch(backend, `/api/session/${encodeURIComponent(sessionId)}/permission`);
     const env = (await res.json()) as V2Envelope<V2PermissionRequest[]>;

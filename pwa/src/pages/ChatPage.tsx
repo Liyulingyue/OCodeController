@@ -51,9 +51,9 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  /** 生成中排队待发的消息（一次只排一条） */
-  const [queued, setQueued] = useState('');
-  const queuedRef = useRef('');
+  /** 生成中排队的消息：有 serverId = 已进服务端 inbox；没有 = v1 本地排队 */
+  const [queued, setQueued] = useState<{ text: string; serverId?: string } | null>(null);
+  const queuedRef = useRef<{ text: string; serverId?: string } | null>(null);
   /** sending 的同步镜像：避免 setState 延迟导致重复发送 */
   const sendingRef = useRef(false);
   const [streaming, setStreaming] = useState<{ messageId: string; content: string; reasoning: string } | null>(null);
@@ -685,12 +685,12 @@ export default function ChatPage() {
         scrollToBottom(true);
       }
       useSessions.getState().setWorking(id, false);
-      // 生成期间用户排了队 → 这一轮结束立刻发下一条
+      // 服务端队列由服务端驱动；只有 v1 的本地排队需要客户端续发
       const next = queuedRef.current;
-      if (next) {
-        queuedRef.current = '';
-        setQueued('');
-        setTimeout(() => void sendRef.current(next), 0);
+      if (next && !next.serverId) {
+        queuedRef.current = null;
+        setQueued(null);
+        setTimeout(() => void sendRef.current(next.text), 0);
       }
     }
   }, [id, appendDisplay, scrollToBottom]);
@@ -701,20 +701,64 @@ export default function ChatPage() {
     sendRef.current = sendText;
   }, [sendText]);
 
-  /** 发送入口：生成中则排队，空闲则直接发 */
+  // 服务端队列：轮询 inbox，条目被投递/取消后清掉提示并刷新消息
+  useEffect(() => {
+    const item = queued;
+    if (!item?.serverId) return;
+    const session = useSessions.getState().sessions.find((x) => x.id === id);
+    const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
+    const rid = session?.remoteSessionId;
+    if (!be || !rid) return;
+    let alive = true;
+    const timer = setInterval(() => {
+      void opencodeApi
+        .listInbox(be, session.directory, rid)
+        .then((items) => {
+          if (!alive) return;
+          if (!items.some((i) => i.id === item.serverId)) {
+            queuedRef.current = null;
+            setQueued(null);
+            void reloadHistory();
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [queued, id, reloadHistory]);
+
+  /** 发送入口：空闲直接发；生成中优先排到服务端 inbox（v1 退化为本地排队） */
   const handleSend = useCallback(
     (override?: string) => {
       const text = (override ?? input).trim();
       if (!text) return;
-      if (sendingRef.current) {
-        queuedRef.current = text;
-        setQueued(text);
-        setInput('');
-        void saveDraft(id, '');
-        useSessions.getState().update(id, { hasDraft: false });
+      if (!sendingRef.current) {
+        void sendText(text);
         return;
       }
-      void sendText(text);
+      setInput('');
+      void saveDraft(id, '');
+      useSessions.getState().update(id, { hasDraft: false });
+
+      const session = useSessions.getState().sessions.find((x) => x.id === id);
+      const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
+      const rid = session?.remoteSessionId;
+      if (!be || !rid) return;
+      void opencodeApi
+        .enqueuePrompt(be, session.directory, rid, text)
+        .then(({ id: inboxId }) => {
+          const item = { text, serverId: inboxId };
+          queuedRef.current = item;
+          setQueued(item);
+        })
+        .catch(() => {
+          // v1 / 接口不支持：本地排队，本轮结束由客户端续发
+          const item = { text };
+          queuedRef.current = item;
+          setQueued(item);
+        });
     },
     [id, input, sendText],
   );
@@ -895,11 +939,19 @@ export default function ChatPage() {
         {queued && (
           <div className="content-col mb-1.5 flex items-center gap-2 rounded-lg bg-accent/5 px-2.5 py-1.5 text-[11px]">
             <span className="shrink-0 font-medium text-accent">排队中</span>
-            <span className="min-w-0 flex-1 truncate text-secondary">{queued}</span>
+            <span className="min-w-0 flex-1 truncate text-secondary">{queued.text}</span>
             <button
               onClick={() => {
-                queuedRef.current = '';
-                setQueued('');
+                const item = queued;
+                queuedRef.current = null;
+                setQueued(null);
+                const session = useSessions.getState().sessions.find((x) => x.id === id);
+                const be = useBackends.getState().backends.find((b) => b.id === session?.backendId);
+                if (item.serverId && be && session?.remoteSessionId) {
+                  void opencodeApi
+                    .cancelQueued(be, session.directory, session.remoteSessionId, item.serverId)
+                    .catch(() => {});
+                }
               }}
               className="shrink-0 text-muted transition-colors hover:text-accent"
             >
